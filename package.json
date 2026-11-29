@@ -1,0 +1,33 @@
+{
+  "name": "@overspread/dsh-ltm",
+  "version": "1.0.0",
+  "description": "Local, revisioned long-term memory for DeepSeek Harness",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node --check index.js && node --check lib/store.js && node --check lib/tools.js",
+    "test": "node --test"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "lib/",
+    "locale/",
+    "docs/",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24.0.0",
+    "dsh": "^0.2.3-alpha.2"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  }
+}

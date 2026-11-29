@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-ltm-standalone
+      name: '@overspread/dsh-ltm'
+      config: {}
