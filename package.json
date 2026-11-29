@@ -5,7 +5,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node --check index.js && node --check lib/store.js && node --check lib/tools.js",
+    "check": "node --check index.js && node --check lib/store.js && node --check lib/tools.js && node --check lib/scope.js",
     "test": "node --test"
   },
   "exports": {

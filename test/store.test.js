@@ -43,6 +43,20 @@ test('recalls only core entries and obeys character budget',t=>{
   store.close();
 });
 
+test('confirms stale records and gives pinned records prompt precedence',t=>{
+  const {store}=tempStore(t);
+  const ordinary=store.save({title:'普通记录',content:'普通内容',pinned:false});
+  const pinned=store.save({title:'置顶记录',content:'置顶内容',pinned:true});
+  const staleNow=Date.parse(ordinary.lastConfirmedAt)+91*86400000;
+  assert.equal(store.list({stale:true,now:staleNow}).some(row=>row.id===ordinary.id),true);
+  const confirmed=store.confirm(ordinary.id,ordinary.revision);
+  assert.equal(confirmed.revision,2);
+  assert.equal(store.list({stale:true,now:Date.now()}).some(row=>row.id===ordinary.id),false);
+  const prompt=store.promptText({itemLimit:2,charLimit:1000});
+  assert.ok(prompt.indexOf('置顶内容')<prompt.indexOf('普通内容'));
+  assert.equal(store.get(pinned.id).pinned,true);
+});
+
 test('refuses unversioned existing databases without changing their bytes',t=>{
   const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-foreign-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const path=join(dir,'other.sqlite');
   const foreign=new DatabaseSync(path);foreign.exec("CREATE TABLE unrelated(value TEXT);INSERT INTO unrelated VALUES('keep');");foreign.close();

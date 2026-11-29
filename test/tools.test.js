@@ -42,3 +42,29 @@ test('honors tool-call cancellation before local work',async()=>{
   registerMemoryTools(ctx,store,definition=>definition);const controller=new AbortController();controller.abort();
   await assert.rejects(definitions.get('memory_search').execute({query:'x'}, {signal:controller.signal}),/cancelled/);
 });
+
+test('keeps global and current-project memories visible while isolating other projects',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-tools-scope-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const store=new MemoryStore(join(dir,'memory.sqlite'));t.after(()=>store.close());
+  const definitions=new Map();const ctx={tools:{register(definition){definitions.set(definition.name,definition);return()=>definitions.delete(definition.name);}}};
+  const dispose=registerMemoryTools(ctx,store,definition=>definition,{scopeForExec:exec=>exec.scope??''});
+  const signal=new AbortController().signal;const globalExec={signal,scope:''};const aExec={signal,scope:'project-a'};const bExec={signal,scope:'project-b'};
+  const write=definitions.get('memory_write');
+  const global=JSON.parse(await write.execute({text:'全局记忆'},globalExec));
+  const a=JSON.parse(await write.execute({text:'项目 A 记忆'},aExec));
+  const b=JSON.parse(await write.execute({text:'项目 B 记忆'},bExec));
+  const search=definitions.get('memory_search');
+  const aResults=JSON.parse(await search.execute({query:'记忆'},aExec));
+  const bResults=JSON.parse(await search.execute({query:'记忆'},bExec));
+  assert.deepEqual(new Set(aResults.map(item=>item.id)),new Set([global.record.id,a.record.id]));
+  assert.deepEqual(new Set(bResults.map(item=>item.id)),new Set([global.record.id,b.record.id]));
+  const page=JSON.parse(await definitions.get('memory_list_page').execute({limit:10},aExec));
+  assert.deepEqual(new Set(page.records.map(item=>item.scope)),new Set(['','project-a']));
+  const management=JSON.parse(await definitions.get('memory_list').execute({limit:10},aExec));
+  assert.equal(management.length,3);
+  const sameElsewhere=JSON.parse(await write.execute({text:'项目 A 记忆'}, {signal,scope:'project-c'}));
+  assert.equal(sameElsewhere.written,true);
+  const prompt=store.promptText({scopes:['','project-a'],itemLimit:10,charLimit:1000});
+  assert.match(prompt,/全局记忆/);assert.match(prompt,/项目 A 记忆/);assert.doesNotMatch(prompt,/项目 B 记忆/);
+  for(const remove of dispose.reverse())remove();
+});

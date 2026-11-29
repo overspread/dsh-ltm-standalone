@@ -15,7 +15,7 @@
 
 ## 尚未完成 / 禁止部署
 
-- 自动 Git 项目 scope 解析和全局可见性合同尚未完成。
+- 已按 DSH Agent Session 的 workingDirectory 解析不含绝对路径的 Git common-directory scope，并验证 global/current-project 隔离；真实 Cordis boot probe 仍待完成。
 - 真实旧数据库的 schema 分类、备份与显式迁移尚未实现；现有库会被 fail-closed 拒绝，但空目标路径可能创建当前开发 schema。
 - BM25 + n-gram 搜索重排、完整提示 token 预算、CLI 管理命令、备份导入导出和真实 Cordis boot probe 尚未完成。
 - 未对安装插件或真实数据库做任何改动。
