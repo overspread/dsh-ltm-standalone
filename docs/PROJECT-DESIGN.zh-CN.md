@@ -1,6 +1,6 @@
 # dsh-ltm 完整功能恢复项目设计
 
-> 状态：设计基线，分阶段实施中。P0 设计、P1 工具合同、P2 scope/生命周期核心及 P3 混合搜索/提示预算已完成临时验证；CLI、旧数据库迁移和真实 Cordis boot probe 仍未完成。未完成前不得安装到 profile 或打开真实数据库。
+> 状态：设计基线，分阶段实施中。P0 设计、P1 工具合同、P2 scope/生命周期、P3 混合搜索/提示预算和 P4 CLI/JSON 管理已完成临时验证；旧 SQLite schema 迁移和真实 Cordis boot probe 仍未完成。未完成前不得安装到 profile 或打开真实数据库。
 > 目标：以现有旧版 `@tr1v3r/dsh-ltm` 0.3.5 的行为合同为基线，恢复被独立重写版遗漏的功能；不把精简版当作兼容升级。
 
 ## 1. 背景与纠正
@@ -74,17 +74,19 @@
 
 验收：已覆盖排序、字符/token 硬约束、本地 tokenizer、转义、pinned 优先及最终渲染的选择/截断/遗漏统计；仍需真实 Cordis boot probe 验证宿主实际装配。
 
-### P4：CLI 与数据管理
+### P4：CLI 与数据管理（核心实现已通过临时测试）
 
-交付：`list/search/show/edit/tag/pin/merge/confirm/forget`，以及 `doctor`、`export/import`。
+交付：`list/search/show/edit/tag/pin/merge/confirm/forget`，以及 `doctor`、`export/import`。所有命令要求显式 `--db`，输出 JSON；修改操作支持/要求 revision guard，导出保留 revision history。
 
-验收：JSON 输出合同、未知参数拒绝、只读 doctor、导入不覆盖冲突 ID、导出不覆盖现有文件。
+验收：已覆盖 JSON 输出、未知参数拒绝、只读 doctor、不隐式创建数据库、导入冲突 ID 不覆盖且事务回滚、导出不覆盖已有文件和历史恢复。`export/import` 当前是独立 JSON 格式，不等价于旧 SQLite schema 迁移。
 
-### P5：显式迁移与回滚
+### P5：显式迁移与回滚（安全前置部分完成）
 
-交付：v1/v2/v3 分类、显式 upgrade-schema、SQLite 一致备份、锁内复核、失败回滚和旧 `dsh-memory` 导入工具。
+已实现只读 schema 诊断和一致备份基元：当前仅能将本项目开发 schema v2 识别为 `development-current`；版本号落在 v1/v2/v3 但缺乏已验证结构签名的数据库只标记为 `versioned-unverified`，绝不按猜测迁移。SQLite backup API 在临时 WAL 库中验证包含已提交数据，并输出 SHA-256、拒绝覆盖备份目标。
 
-验收：空库、未知库、伪造库、未来 schema、WAL 中已提交数据、并发升级和备份恢复均在合成库验证；默认打开绝不隐式迁移。
+未实现：旧版 v1/v2/v3 的独立 schema 签名和字段映射、显式 upgrade-schema、迁移锁内复核、失败回滚、旧 `dsh-memory` 转换。完成这些项需要可信的旧 schema 合同；不得通过真实数据库试探。
+
+最终验收仍要求空库、未知库、伪造库、未来 schema、WAL 中已提交数据、并发升级和备份恢复均在合成库验证；默认打开绝不隐式迁移。
 
 ### P6：可选自动会话记忆（新需求，不冒充旧版能力）
 
@@ -95,7 +97,7 @@
 - 默认兼容路径保持 `$DSH_HOME/memory/ltm.db`；不得把旧数据改写到 `dsh-ltm-standalone.sqlite` 后就宣称完成迁移。
 - 迁移前必须停止写入并生成 SQLite 一致备份；备份路径、校验值和恢复步骤写入报告。
 - 新版本先作为未启用 bundle 发布；通过临时 profile 验证后，才询问是否安装当前 profile。
-- 公开仓库每一版必须附带新增、调整、移除和修复清单；未恢复的功能必须明确列为未完成。当前恢复分支仍是开发态，迁移和自动项目 scope 尚未完成，不安装到 profile。
+- 公开仓库每一版必须附带新增、调整、移除和修复清单；未恢复的功能必须明确列为未完成。当前恢复分支仍是开发态，旧 schema 迁移和真实 Cordis boot probe 尚未完成，不安装到 profile。
 
 ## 5. 测试策略
 

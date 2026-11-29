@@ -16,11 +16,22 @@
 ## 尚未完成 / 禁止部署
 
 - 已按 DSH Agent Session 的 workingDirectory 解析不含绝对路径的 Git common-directory scope，并验证 global/current-project 隔离；真实 Cordis boot probe 仍待完成。
-- 真实旧数据库的 schema 分类、备份与显式迁移尚未实现；现有库会被 fail-closed 拒绝，但空目标路径可能创建当前开发 schema。
-- BM25 + CJK token/n-gram 混合重排、字符/token 双预算、本地 tokenizer 与 escape sequences 已完成临时测试；CLI 管理命令、备份导入导出、旧库迁移和真实 Cordis boot probe 尚未完成。
+- 已有只读 schema 诊断和 SQLite 一致备份基元；仅能确认本项目开发 schema v2，旧版 v1/v2/v3 布局仍标记为未验证。显式旧库迁移、迁移锁/回滚和 `dsh-memory` 导入尚未实现；插件空目标路径可能创建当前开发 schema。
+- BM25 + CJK token/n-gram 混合重排、字符/token 双预算、本地 tokenizer、escape sequences，以及 CLI/JSON 管理已通过临时测试；旧 schema 迁移和真实 Cordis boot probe 尚未完成。
 - 未对安装插件或真实数据库做任何改动。
 
 bundle 配置路径目标为 `$DSH_HOME/memory/ltm.db`。在迁移完成并经用户确认前，不要对该路径执行安装或启动。
+
+## CLI（仅操作显式指定的数据库）
+
+```sh
+node cli.js --db /path/to/test.db list --limit 20
+node cli.js --db /path/to/test.db search --query "关键词"
+node cli.js --db /path/to/test.db doctor
+node cli.js --db /path/to/test.db export --file /path/to/new-backup.json
+```
+
+可用命令：`list`、`search`、`show`、`edit`、`tag`、`pin`、`merge`、`confirm`、`forget`、`doctor`、`export`、`import`。所有输出均为 JSON；编辑、标签、置顶和合并通过 revision guard 防止覆盖并发更新。`doctor` 以只读方式检查，不会创建数据库；导出拒绝覆盖现有文件，导入保留 revision 历史并拒绝冲突 ID。CLI 强制传入 `--db`，避免默认访问真实库。JSON 导入导出不替代旧 SQLite schema 迁移。
 
 ## 本地验证
 

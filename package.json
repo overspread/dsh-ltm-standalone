@@ -5,7 +5,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node --check index.js && node --check lib/store.js && node --check lib/tools.js && node --check lib/scope.js",
+    "check": "node --check index.js && node --check cli.js && node --check lib/store.js && node --check lib/tools.js && node --check lib/scope.js && node --check lib/cli.js && node --check lib/migration.js",
+    "ltm": "node cli.js",
     "test": "node --test"
   },
   "exports": {
@@ -15,6 +16,7 @@
   },
   "files": [
     "index.js",
+    "cli.js",
     "lib/",
     "locale/",
     "docs/",
