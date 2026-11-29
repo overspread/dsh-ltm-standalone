@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Long-term memory",
-    "description": "Stores curated notes in a separate local SQLite database, provides bounded search and revision-aware edits, and recalls only a small set of core notes in the system prompt. Archived notes are not automatically recalled. The database is plain text on disk; recalled notes may be sent to the model provider as part of a normal request. This package does not import or modify data from other memory plugins."
+    "description": "Stores curated facts in local SQLite and provides CJK retrieval, tags, scopes, revisions, and prompt recall. Compatibility restoration is still in development: legacy database migration, automatic project isolation, and the CLI are not complete. Do not enable this version in a real profile. The database is plaintext, and recalled notes may be sent to the model provider with a normal request."
   }
 }

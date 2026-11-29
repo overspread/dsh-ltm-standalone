@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { MemoryStore, RevisionConflictError, UnsupportedDatabaseError } from '../lib/store.js';
+import { DEFAULT_DATABASE_PATH, MemoryStore, RevisionConflictError, UnsupportedDatabaseError } from '../lib/store.js';
 
 function tempStore(t){const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-test-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));return{dir,store:new MemoryStore(join(dir,'memory.sqlite'))};}
+
+test('uses the backwards-compatible DSH memory database path by default',()=>{
+  assert.equal(DEFAULT_DATABASE_PATH,join(homedir(),'.dsh','memory','ltm.db'));
+});
 
 test('creates isolated core/archive entries and searches CJK substrings',t=>{
   const {store}=tempStore(t);

@@ -1,33 +1,25 @@
-# Installation, verification, and data handling
+# 安装与数据安全状态
 
-## Install
+> 当前恢复分支尚未完成旧库迁移和真实宿主验证，**此版本禁止安装或启用**。
 
-This bundle supports DSH `^0.2.3-alpha.2` and Node.js `>=24.0.0`. It uses Node's built-in `node:sqlite`; no external service or native npm module is required.
+## 兼容目标
 
-For a source checkout, clone or download this repository, then use DSH **Plugins** → **Add plugin** to select the package directory containing `package.json` and `cordis.patch.yml`. Verify the bundle row is named `Long-term memory` and enabled. When distributing a release archive, include the files selected by the package `files` allowlist.
+目标配置路径为 `$DSH_HOME/memory/ltm.db`，延续旧版默认位置。当前开发 schema 与旧库尚未完成迁移适配；未知或已有对象的数据库应 fail-closed，不执行隐式改写。不要在真实 profile 启动此分支，也不要在真实库上尝试 migration。
 
-## Initial use
+## 当前验证范围
 
-- Save only deliberately curated notes with `ltm_save`.
-- Use `ltm_search` for a bounded summary, then `ltm_read` when full text is needed.
-- For edits, pass the returned `id` and current `revision` as `expectedRevision` along with the full replacement title and content.
-- Use `ltm_history` to inspect prior snapshots. `ltm_delete` requires the current revision and retains the history while retiring the active entry.
-- Choose `archive` to keep a note out of automatic prompt recall. Search can still include archive entries when asked.
+- `npm run check`：检查独立 JavaScript 入口。
+- `npm test`：只在 OS 临时目录创建数据库，验证现阶段工具、数据字段和 CAS。
+- DSH `defineTool` 探针：在临时进程编译参数 schema；尚未跑真实 Cordis boot probe。
 
-## Database safety and backups
+这些检查不等于旧 schema 兼容、迁移完整或可安装。
 
-The default database is `~/.dsh/memory/dsh-ltm-standalone.sqlite`. This location is intentionally distinct from other memory plugins. The first run creates a version-1 schema in a new, empty file. Existing unversioned files with user objects, files with a different application id, and schema versions other than 1 are rejected without automatic import or migration. Keep a backup before any manual database maintenance.
+## 后续允许部署的必要条件
 
-To back up, stop DSH or otherwise ensure no write is in progress, then copy the database file and any SQLite `-wal`/`-shm` sidecar files together. To restore, stop DSH, restore the set to the same path, and start DSH. Use SQLite-aware backup procedures if copying while the database is active.
+1. 实现对历史 schema 的只读分类和显式、备份优先迁移。
+2. 自动项目 scope、提示预算和管理 CLI 达到设计文档的合同。
+3. 合成库测试覆盖 SQLite 一致备份、WAL、失败回滚及恢复。
+4. 完成真实 Cordis boot probe 和实际打包文件检查。
+5. 完成上述验收后，再由用户单独确认是否安装到 profile；本项目不会自行安装或修改真实数据库。
 
-To use a different database location, edit the `new MemoryStore()` call in `index.js` to pass an absolute path, for example `new MemoryStore('/absolute/path/to/dsh-ltm.sqlite')`, then install your own build. This is a source-level setting; the current bundle does not expose a runtime path setting.
-
-## Privacy and removal
-
-The database contains plaintext notes. Core notes are bounded and copied into the system prompt; prompt contents may be sent to the configured model provider. Explicit tool reads/searches likewise return memory content or summaries to the model. The plugin itself has no network client and sends no telemetry.
-
-Disabling or removing the plugin unregisters its tools and prompt section but leaves the SQLite database intact. To remove data, first disable the plugin, then make a backup if needed and manually remove only `dsh-ltm-standalone.sqlite` and its SQLite sidecar files from the path above. Do not delete or replace another plugin's database.
-
-## Verify a local package
-
-Run `node --check index.js`, `node --check lib/store.js`, `node --check lib/tools.js`, `node --test`, and `npm pack --dry-run`. The tests create disposable SQLite files under the operating system's temporary directory.
+更详细的阶段和验收标准见 [PROJECT-DESIGN.zh-CN.md](PROJECT-DESIGN.zh-CN.md)。
