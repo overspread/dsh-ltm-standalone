@@ -37,6 +37,15 @@ test('registers all eight memory_* contracts and runs their lifecycle',async t=>
   assert.equal(store.history(first.record.id,10).length,6);for(const remove of dispose.reverse())remove();assert.equal(definitions.size,0);store.close();
 });
 
+test('applies configured search defaults and maximum results',async()=>{
+  const definitions=new Map();const calls=[];const ctx={tools:{register(definition){definitions.set(definition.name,definition);return()=>{};}}};const store={search(...args){calls.push(args);return[];},get(){},save(){},delete(){},history(){},writeMemory(){}};
+  const dispose=registerMemoryTools(ctx,store,definition=>definition,{searchLimitDefault:2,searchLimitMax:2});const exec={signal:new AbortController().signal};
+  await definitions.get('memory_search').execute({query:'limit'},exec);assert.equal(calls.at(-1)[1],2);
+  await definitions.get('ltm_search').execute({query:'limit'},exec);assert.equal(calls.at(-1)[1],2);
+  await assert.rejects(definitions.get('memory_search').execute({query:'limit',limit:3},exec),/search limit/);
+  for(const remove of dispose.reverse())remove();
+});
+
 test('honors tool-call cancellation before local work',async()=>{
   const definitions=new Map();const ctx={tools:{register(definition){definitions.set(definition.name,definition);return()=>{};}}};const store={search(){throw Error('must not run');},get(){},save(){},delete(){},history(){},writeMemory(){throw Error('must not run');}};
   registerMemoryTools(ctx,store,definition=>definition);const controller=new AbortController();controller.abort();

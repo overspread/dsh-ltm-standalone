@@ -8,5 +8,5 @@ const root=dirname(dirname(fileURLToPath(import.meta.url)));const manifest=JSON.
 
 test('bundle targets the compatibility database path and restores config defaults',()=>{
   assert.equal(manifest.name,'@overspread/dsh-ltm');assert.equal(manifest.private,true);assert.ok(patch.includes(`name: '${manifest.name}'`));assert.ok(patch.includes("dshHomePath('memory/ltm.db')"));
-  for(const key of ['defaultScope','autoProjectScope','escapeSequences','promptRecentCount','promptMaxChars','maxTextChars','searchLimitDefault','searchLimitMax','promptOrder','dedupeThreshold','dedupeCosineThreshold','staleAfterDays'])assert.match(patch,new RegExp('\\n\\s+'+key+':'));
+  for(const key of ['defaultScope','autoProjectScope','escapeSequences','promptRecentCount','promptMaxChars','promptMaxTokens','promptTokenizerPath','maxTextChars','searchLimitDefault','searchLimitMax','promptOrder','dedupeThreshold','dedupeCosineThreshold','staleAfterDays'])assert.match(patch,new RegExp('\\n\\s+'+key+':'));
 });

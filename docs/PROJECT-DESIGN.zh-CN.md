@@ -1,6 +1,6 @@
 # dsh-ltm 完整功能恢复项目设计
 
-> 状态：设计基线，分阶段实施中。P0 设计、P1 工具合同和 P2 scope/生命周期核心已完成临时验证；旧数据库迁移、CLI、混合重排和令牌预算仍未完成，真实 Cordis boot probe 仍待执行。未完成前不得安装到 profile 或打开真实数据库。
+> 状态：设计基线，分阶段实施中。P0 设计、P1 工具合同、P2 scope/生命周期核心及 P3 混合搜索/提示预算已完成临时验证；CLI、旧数据库迁移和真实 Cordis boot probe 仍未完成。未完成前不得安装到 profile 或打开真实数据库。
 > 目标：以现有旧版 `@tr1v3r/dsh-ltm` 0.3.5 的行为合同为基线，恢复被独立重写版遗漏的功能；不把精简版当作兼容升级。
 
 ## 1. 背景与纠正
@@ -68,11 +68,11 @@
 
 验收：跨项目隔离、global 记忆、重复拒绝、force、确认清 stale、合并原子性和 CAS 冲突均有测试。
 
-### P3：搜索与提示预算
+### P3：搜索与提示预算（核心实现已通过临时测试）
 
-交付：FTS5 CJK 基础检索、BM25 + 字符 n-gram 混合重排、可配置字符预算、可选本地 tokenizer token 预算、escape sequences、pinned 优先和 recent 召回。
+交付：FTS5 CJK 基础检索、BM25 + 字符 n-gram/CJK token 混合重排、可配置字符预算、可选本地 tokenizer token 预算、escape sequences、pinned 优先和 recent 召回。
 
-验收：字符上限硬约束；配置 token 预算时无网络请求；选择、截断、遗漏和预算反馈来自实际渲染结果。
+验收：已覆盖排序、字符/token 硬约束、本地 tokenizer、转义、pinned 优先及最终渲染的选择/截断/遗漏统计；仍需真实 Cordis boot probe 验证宿主实际装配。
 
 ### P4：CLI 与数据管理
 

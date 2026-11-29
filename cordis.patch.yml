@@ -8,6 +8,8 @@
         escapeSequences: []
         promptRecentCount: 10
         promptMaxChars: 2000
+        promptMaxTokens: 500
+        promptTokenizerPath: null
         maxTextChars: 2000
         searchLimitDefault: 10
         searchLimitMax: 50
