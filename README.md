@@ -15,7 +15,7 @@
 
 ## 尚未完成 / 禁止部署
 
-- 已按 DSH Agent Session 的 workingDirectory 解析不含绝对路径的 Git common-directory scope，并验证 global/current-project 隔离；真实 Cordis boot probe 仍待完成。
+- 已按 DSH Agent Session 的 workingDirectory 解析不含绝对路径的 Git common-directory scope，并验证 global/current-project 隔离；安装版 Cordis 容器中的插件 apply/工具定义/提示 section 卸载烟测通过（service 使用临时 fixtures），完整 DSH Host provider boot probe 仍待完成。
 - 已有只读 schema 诊断和 SQLite 一致备份基元；仅能确认本项目开发 schema v2，旧版 v1/v2/v3 布局仍标记为未验证。显式旧库迁移、迁移锁/回滚和 `dsh-memory` 导入尚未实现；插件空目标路径可能创建当前开发 schema。
 - BM25 + CJK token/n-gram 混合重排、字符/token 双预算、本地 tokenizer、escape sequences，以及 CLI/JSON 管理已通过临时测试；旧 schema 迁移和真实 Cordis boot probe 尚未完成。
 - 未对安装插件或真实数据库做任何改动。
