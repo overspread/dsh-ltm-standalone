@@ -1,53 +1,86 @@
-# @overspread/dsh-ltm
+# DSH 长期记忆
 
-> 开发状态：兼容恢复尚未完成。当前分支仅用于隔离测试，**不要安装到 profile，也不要对真实 `$DSH_HOME/memory/ltm.db` 启动插件**。
+让 DeepSeek Harness 记住值得留下的事：你的偏好、项目决定、重要约束，以及已经确认的经验。记忆保存在本地 SQLite；决定有变化时可以更新，修改记录和来源仍然保留。
 
-本项目以旧版 `@tr1v3r/dsh-ltm` 的公开行为合同为目标重新独立实现；未复制旧实现、测试、文档或 Git 历史。恢复阶段、验收条件与未完成项见 [项目设计](docs/PROJECT-DESIGN.zh-CN.md)。
+如果它帮你少解释了一遍，欢迎点一颗 [Star ⭐](https://github.com/overspread/dsh-ltm-standalone)。也欢迎用 [Issue](https://github.com/overspread/dsh-ltm-standalone/issues) 分享问题和想法。
 
-## 当前已实现（开发中）
+## 能做什么
 
-- 保留原 `ltm_search/read/save/delete/history` 开发接口，并增加八项 `memory_*` 工具名。
-- 临时 SQLite schema 支持整数 ID、tags、scope、pinned、复核时间、revision 快照、软删除、过滤和 keyset 分页。
-- `memory_write` 支持同 scope 的 Jaccard 与字符 n-gram cosine 候选检测及显式 `force`。
-- 通过真实 DSH `defineTool` 编译工具 schema；独立 Node 测试覆盖写入、搜索、更新、确认、分页、合并、CAS、删除和历史。
+| 功能 | 使用体验 |
+| --- | --- |
+| 自动整理 | 当前会话模型判断何时有新信息，提炼简洁、可独立理解的记忆 |
+| 三种整理模式 | 在配置页选择自动整理、逐条确认或关闭会话整理 |
+| 可选整理模型 | 默认跟随当前会话，也可选择 DSH 已配置的模型辅助整理，不切换聊天模型 |
+| 查重与更新 | 跳过重复表述；明确修改旧决定时更新原条目，保留历史 |
+| 保留条件 | 保留项目、适用范围和未验证状态；冲突不清楚时暂缓 |
+| 项目隔离 | 根据工作目录识别项目，普通检索读取当前项目和全局记忆 |
+| 中文友好检索 | 支持中日韩文本地检索；自动整理用少量中英别名补充候选，无须向量数据库 |
+| 按需召回 | 普通记忆按需搜索；少量重要内容可置顶或设为常驻 |
+| 明确有效期 | 临时约定只在适用区间参与常规召回，过期仍保留历史 |
+| 可暂停保存 | 按会话或项目暂停，由管理入口恢复，暂停期内容不补存 |
+| 查看运行状态 | 只读查看处理回执、失败和暂缓，避免把未完成说成成功 |
+| 可追溯维护 | 查看记忆修订与来源，受并发校验保护地编辑、合并或停用 |
+| 备份与恢复 | CLI 支持检查、完整导出和精确导入 |
 
-以上只说明当前代码和临时测试，不代表已通过旧版数据库兼容性验收。
+默认由当前 DSH 会话模型整理和保存；也可在插件配置页选择“整理模型”，由所选模型提供只读建议，再由会话模型核对后保存。复用 DSH 已配置的连接，无须另配密钥。是否值得保存、如何表述仍取决于模型判断；有来源也不等于事实已经核实。
 
-## 尚未完成 / 禁止部署
+## 开始使用
 
-- 已按 DSH Agent Session 的 workingDirectory 解析不含绝对路径的 Git common-directory scope，并验证 global/current-project 隔离；安装版 Cordis 容器中的插件 apply/工具定义/提示 section 卸载烟测通过（service 使用临时 fixtures），完整 DSH Host provider boot probe 仍待完成。
-- 已有只读 schema 诊断和 SQLite 一致备份基元；仅能确认本项目开发 schema v2，旧版 v1/v2/v3 布局仍标记为未验证。显式旧库迁移、迁移锁/回滚和 `dsh-memory` 导入尚未实现；插件空目标路径可能创建当前开发 schema。
-- BM25 + CJK token/n-gram 混合重排、字符/token 双预算、本地 tokenizer、escape sequences，以及 CLI/JSON 管理已通过临时测试；旧 schema 迁移和真实 Cordis boot probe 尚未完成。
-- 未对安装插件或真实数据库做任何改动。
-
-bundle 配置路径目标为 `$DSH_HOME/memory/ltm.db`。在迁移完成并经用户确认前，不要对该路径执行安装或启动。
-
-## CLI（仅操作显式指定的数据库）
+需要 **Node.js 24+** 和兼容的 **DeepSeek Harness 0.2.3 alpha**（依赖范围见 [package.json](package.json)）。当前提供源码目录安装，尚未提供 npm 发布安装。
 
 ```sh
-node cli.js --db /path/to/test.db list --limit 20
-node cli.js --db /path/to/test.db search --query "关键词"
-node cli.js --db /path/to/test.db doctor
-node cli.js --db /path/to/test.db export --file /path/to/new-backup.json
+git clone https://github.com/overspread/dsh-ltm-standalone.git
+cd dsh-ltm-standalone
 ```
 
-可用命令：`list`、`search`、`show`、`edit`、`tag`、`pin`、`merge`、`confirm`、`forget`、`doctor`、`export`、`import`。所有输出均为 JSON；编辑、标签、置顶和合并通过 revision guard 防止覆盖并发更新。`doctor` 以只读方式检查，不会创建数据库；导出拒绝覆盖现有文件，导入保留 revision 历史并拒绝冲突 ID。CLI 强制传入 `--db`，避免默认访问真实库。JSON 导入导出不替代旧 SQLite schema 迁移。
+在 DSH 的 **插件 / Plugins → 添加插件 / Add plugin** 中，添加这个仓库的本地绝对目录并启用。等待插件管理显示应用成功，再开一个新会话。完整步骤见 [安装指南](docs/INSTALL.md)。
 
-## 本地验证
+收到 `dsh-ltm-current.tgz` 安装包时，先[校验并解压](CONTRIBUTING.md#分享当前安装包)，再将解压后的 `package` 目录添加到 DSH。安装包与源码使用相同的功能和数据格式。
 
-需要 Node.js 24 或更高版本：
+你可以这样开始：
+
+> 请记住：这个项目先运行测试，再提交代码；回复我时用中文。
+>
+> 查一下这个项目有哪些长期约定。
+
+默认启用自动整理：明确决定、纠正和任务里程碑出现时，模型可以自行检查并保存，无须每条确认。也可以改为逐条确认模式，或关闭会话整理。
+
+插件配置页可同时选择整理模式和模型，再点击一次“保存”。模型支持按名称、ID 和提供方筛选；同名项会显示 ID。保存超时表示结果尚未确认，请先核对已同步设置或重新连接。
+
+## 它会怎样处理变化
+
+- **重复说了一遍**：跳过，不为了显得活跃而刷新时间。
+- **补充了条件**：保留旧条件，把有用补充合到原条目。
+- **明确改变决定**：更新当前版本；旧决定与来源仍可查看。
+- **只是相似或存在疑问**：暂缓，不凭“更新、更短”就覆盖。
+- **只是闲聊、一次性命令或失败流水**：不应进入长期记忆。
+
+新记忆默认按需读取、未核验。自动整理保留记忆修改记录，不会自行批量清理数据库。详细边界见 [自动整理说明](docs/AUTOMATIC-MEMORY.md)。
+
+## 数据与隐私
+
+默认数据库为 `$DSH_HOME/memory/ltm-standalone.db`，与其他插件的 `ltm.db` 分开；旁边的 `.automatic.sqlite` 状态库保存暂停设置与不含正文的处理回执。数据库、备份和有界来源缓存均为明文；召回的记忆和相关工具来源可能随正常会话发送给你配置的模型服务。插件没有额外遥测或独立网络客户端。
+
+选择其他整理模型后，本次待整理的来源片段和候选记忆会发送给该模型的提供方，并可能产生额外费用。模型不可用时不会自动改用其他模型；恢复方式见 [整理模型配置](docs/INSTALL.md#选择整理模型)。
+
+请勿保存密码、令牌、密钥或完整聊天记录。可以明确说“本次不要记住”；自动模式还可要求模型暂停这个会话／项目的保存，其他模式通过 [CLI 管理入口](docs/MAINTENANCE.md#暂停恢复与诊断) 暂停。恢复始终须由你通过 CLI 操作。暂停约束插件的模型写入工具，不是管理员 CLI 的权限隔离，也不会阻止 DSH 自身记录对话。停用或卸载插件不会自动删除已有数据。
+
+## 文档与开发
+
+- [安装与配置](docs/INSTALL.md)：首次使用、模式选择和常见问题
+- [自动整理](docs/AUTOMATIC-MEMORY.md)：来源、去重、冲突与能力边界
+- [维护与恢复](docs/MAINTENANCE.md)：CLI、备份恢复和批量维护
+- [设计说明](docs/PROJECT-DESIGN.zh-CN.md)：数据模型、工具与参考项目
+- [参与贡献](CONTRIBUTING.md)：反馈问题和提交改进
 
 ```sh
+npm ci
 npm run check
 npm test
 ```
 
-测试仅使用操作系统临时目录，不应访问默认用户数据库。
+测试在临时目录中运行，不访问默认用户记忆库。工具测试与实际模型提炼质量分开验收；插件也没有独立后台定时任务或“每次上下文压缩前必定保存”的保证。
 
-## 数据与隐私
+需要反馈问题时，可在插件目录运行 `node cli.js --version` 和 `node cli.js --help` 查看当前版本与用法；这两个入口不访问数据库。
 
-记忆正文以明文保存在 SQLite。自动提示召回和显式工具结果可能随正常模型请求发送给配置的模型服务。当前代码没有网络客户端或遥测。
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+本项目采用 [MIT License](LICENSE)。

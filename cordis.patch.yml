@@ -2,7 +2,7 @@
     - id: dsh-ltm-standalone
       name: '@overspread/dsh-ltm'
       config:
-        path: !!js dshHomePath('memory/ltm.db')
+        path: !!js dshHomePath('memory/ltm-standalone.db')
         defaultScope: ''
         autoProjectScope: true
         escapeSequences: []
@@ -17,3 +17,8 @@
         dedupeThreshold: 0.8
         dedupeCosineThreshold: 0.92
         staleAfterDays: 90
+        memoryMode: null
+        sessionMemoryEnabled: false
+        automaticMemoryEnabled: true
+        memoryModel: null
+        sessionMemoryMarkdownPath: !!js dshHomePath('memory/entries-standalone.md')

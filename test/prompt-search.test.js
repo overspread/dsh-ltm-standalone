@@ -25,7 +25,8 @@ test('reranks exact CJK and phrase matches with the hybrid search score', t => {
 
 test('enforces a local tokenizer budget and applies escape sequences', t => {
   const { dir, store } = fixture(t, { promptTokenizer: value => Array.from(value).length });
-  store.save({ title: '受限提示', content: 'SECRET ' + '长'.repeat(500) });
+  const large=store.save({ title: '受限提示', content: 'SECRET ' + '长'.repeat(500),tier:'core' });
+  const small=store.save({ title:'短约束',content:'SECRET 必须保留条件与例外。',tier:'core' });
   const result = store.promptResult({ itemLimit: 1, charLimit: 2000, tokenLimit: 320, escapeSequences: ['SECRET'] });
   const prompt = result.text;
   assert.ok(result.characters <= 2000);
@@ -34,10 +35,12 @@ test('enforces a local tokenizer budget and applies escape sequences', t => {
   assert.equal(result.tokens, Array.from(prompt).length);
   assert.equal(result.tokenCountMode, 'tokenizer');
   assert.equal(result.includedIds.length, 1);
-  assert.deepEqual(result.truncatedIds, result.includedIds);
-  assert.deepEqual(result.omittedIds, []);
+  assert.deepEqual(result.includedIds,[small.id]);
+  assert.deepEqual(result.truncatedIds, []);
+  assert.deepEqual(result.omittedIds, [large.id]);
   assert.doesNotMatch(prompt, /SECRET/);
-  assert.match(prompt, /"truncated":true/);
+  assert.match(prompt,/必须保留条件与例外/);
+  assert.doesNotMatch(prompt, /"truncated":true/);
 });
 
 test('loads a tokenizer module during store construction', t => {
@@ -46,7 +49,23 @@ test('loads a tokenizer module during store construction', t => {
   writeFileSync(tokenizerPath, 'module.exports = value => Math.ceil(Array.from(value).length / 8);\n');
   const store = new MemoryStore(join(dir, 'tokenized.sqlite'), { promptTokenizerPath: tokenizerPath });
   t.after(() => store.close());
-  store.save({ title: '本地 tokenizer', content: '内容' });
+  store.save({ title: '本地 tokenizer', content: '内容',tier:'core' });
   const prompt = store.promptText({ itemLimit: 1, charLimit: 1000, tokenLimit: 80 });
   assert.ok(prompt.length > 0);
+});
+
+test('scope and tier filtering happen before the 200-candidate cutoff',t=>{
+  const {store}=fixture(t);const wanted=store.save({content:'sharedphrase desired project record',scope:'project:wanted',tier:'archive'});
+  for(let i=0;i<205;i++)store.writeMemory({text:'sharedphrase unrelated project '+i,scope:'project:other',tier:'core',force:true});
+  assert.equal(store.search('sharedphrase',8,undefined,{scopes:['project:wanted']})[0].id,wanted.id);
+  assert.equal(store.search('sharedphrase',8,'archive')[0].id,wanted.id);
+  assert.deepEqual(store.search('sharedphrase',8,undefined,{scopes:[]}),[]);
+});
+
+test('inactive entries are absent by default and explicit historical filters expose them',t=>{
+  const {store}=fixture(t);const retired=store.save({content:'retired reference evidence',tier:'core'}),superseded=store.save({content:'superseded older context',tier:'core'});
+  store.forget(retired.id,1);store.update(superseded.id,{lifecycle:'superseded'},1);
+  assert.equal(store.list().length,0);assert.equal(store.listPage().records.length,0);assert.equal(store.promptText(),'');
+  assert.equal(store.list({lifecycle:'retired'})[0].id,retired.id);assert.equal(store.search('retired',8,undefined,{lifecycle:'retired'})[0].id,retired.id);
+  assert.equal(store.listPage({includeInactive:true}).records.length,2);assert.equal(store.get(superseded.id).lifecycle,'superseded');
 });

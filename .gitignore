@@ -1,7 +1,10 @@
 .DS_Store
-node_modules/
+node_modules
 *.tgz
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
 npm-debug.log*

@@ -1,35 +1,79 @@
 {
   "name": "@overspread/dsh-ltm",
-  "version": "1.0.0",
-  "description": "Local, revisioned long-term memory for DeepSeek Harness",
+  "version": "1.2.1",
+  "description": "Local, revisioned long-term memory with evidence-bound automatic maintenance for DeepSeek Harness",
   "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/overspread/dsh-ltm-standalone.git"
+  },
+  "homepage": "https://github.com/overspread/dsh-ltm-standalone#readme",
+  "bugs": {
+    "url": "https://github.com/overspread/dsh-ltm-standalone/issues"
+  },
   "type": "module",
   "scripts": {
-    "check": "node --check index.js && node --check cli.js && node --check lib/store.js && node --check lib/tools.js && node --check lib/scope.js && node --check lib/cli.js && node --check lib/migration.js",
+    "check": "node --check index.js && node --check cli.js && node --check client.js && node --check lib/memory-model.js && node --check lib/store.js && node --check lib/tools.js && node --check lib/scope.js && node --check lib/cli.js && node --check lib/is-main.js && node --check lib/migration.js && node --check lib/session-memory.js && node --check lib/automatic-memory.js && node --check lib/session-evidence.js && node --check lib/automatic-state.js && node --check lib/recall-query.js && node --check lib/fact-validity.js && node --check scripts/benchmark-memory.mjs && node --check scripts/evaluate-memory.mjs && node --check scripts/verify-release.mjs",
     "ltm": "node cli.js",
-    "test": "node --test"
+    "test": "node --test",
+    "eval:semantic": "node scripts/evaluate-memory.mjs",
+    "verify:release": "node scripts/verify-release.mjs"
   },
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./client": "./client.js"
   },
   "files": [
     "index.js",
     "cli.js",
+    "client.js",
     "lib/",
     "locale/",
     "docs/",
     "icon.svg",
     "cordis.patch.yml",
     "README.md",
+    "CONTRIBUTING.md",
     "LICENSE"
   ],
   "engines": {
     "node": ">=24.0.0",
     "dsh": "^0.2.3-alpha.2"
   },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "^0.2.3-alpha.2",
+    "zod": "^4.6.6",
+    "@deepseek-ai/dsh-llm": "^0.2.3-alpha.2",
+    "@deepseek-ai/schemastery": "~3.20.0-alpha.2",
+    "@deepseek-ai/cosmokit": "~1.10.0-alpha.2"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.2.0-alpha.2",
+    "@deepseek-ai/dsh-llm": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-session": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-session-projection": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-system-prompt": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.2",
+    "zod": "4.6.6",
+    "@deepseek-ai/schemastery": "3.20.0-alpha.2",
+    "@deepseek-ai/cosmokit": "1.10.0-alpha.2"
+  },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" }
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-ui-primitives"
+      ]
+    }
   }
 }

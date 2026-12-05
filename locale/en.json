@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Long-term memory",
-    "description": "Stores curated facts in local SQLite and provides CJK retrieval, tags, scopes, revisions, and prompt recall. Compatibility restoration is still in development: legacy database migration, automatic project isolation, and the CLI are not complete. Do not enable this version in a real profile. The database is plaintext, and recalled notes may be sent to the model provider with a normal request."
+    "description": "Keep useful preferences, decisions and constraints in local SQLite with revision history and sources. Choose automatic memory, approval for each memory, or disable session memory. Use the session model or select a configured model for suggestions. No background summarizer. Plaintext data may enter model requests and incur charges."
   }
 }
