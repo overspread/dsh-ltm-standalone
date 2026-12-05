@@ -7,7 +7,7 @@ import { MemoryStore } from '../lib/store.js';
 import { appendSessionMemoryMarkdown, registerSessionMemoryTools } from '../lib/session-memory.js';
 
 test('session memories stay pending until explicit confirmation and append Markdown once',async t=>{
-  const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-session-confirm-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const store=new MemoryStore(join(dir,'memory.sqlite'));const definitions=new Map();const ctx={tools:{register(definition){definitions.set(definition.name,definition);return()=>definitions.delete(definition.name);}}};const mdPath=join(dir,'entries.md');const fixedTime=new Date(2026,10,30,6,12).getTime();const disposers=registerSessionMemoryTools(ctx,store,definition=>definition,{scopeForExec:exec=>exec.scope??'',markdownPath:mdPath,now:()=>fixedTime});t.after(()=>{for(const remove of disposers.reverse())remove();store.close();});const exec={signal:new AbortController().signal,scope:'project-a'};
+  const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-session-confirm-'));let store;let disposers=[];t.after(()=>{for(const remove of disposers.reverse())remove();store?.close();rmSync(dir,{recursive:true,force:true});});store=new MemoryStore(join(dir,'memory.sqlite'));const definitions=new Map();const ctx={tools:{register(definition){definitions.set(definition.name,definition);return()=>definitions.delete(definition.name);}}};const mdPath=join(dir,'entries.md');const fixedTime=new Date(2026,10,30,6,12).getTime();disposers=registerSessionMemoryTools(ctx,store,definition=>definition,{scopeForExec:exec=>exec.scope??'',markdownPath:mdPath,now:()=>fixedTime});const exec={signal:new AbortController().signal,scope:'project-a'};
   const propose=definitions.get('memory_session_propose');const confirm=definitions.get('memory_session_confirm');const first=JSON.parse(await propose.execute({text:'用户明确偏好：之后使用简体中文。',tags:['Preference']},exec));assert.equal(first.status,'awaiting_user_approval');assert.equal(store.list({scope:'project-a'}).length,0);assert.equal(existsSync(mdPath),false);
   const wrongScope=JSON.parse(await confirm.execute({candidateId:first.candidateId,approved:true},{...exec,scope:'project-b'}));assert.equal(wrongScope.status,'scope_changed');assert.equal(store.list({scope:'project-a'}).length,0);
   const rejected=JSON.parse(await confirm.execute({candidateId:first.candidateId,approved:false},exec));assert.equal(rejected.status,'discarded');assert.equal(store.list({scope:'project-a'}).length,0);assert.equal(JSON.parse(await confirm.execute({candidateId:first.candidateId,approved:true},exec)).status,'candidate_not_found_or_expired');
@@ -28,11 +28,11 @@ test('bundle enables automatic mode and keeps manual candidate approval disabled
 });
 
 test('Markdown failure reports partial success and retry cannot duplicate the committed memory',async t=>{
-  const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-session-mirror-fail-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
-  const store=new MemoryStore(join(dir,'memory.sqlite'));t.after(()=>store.close());
+  const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-session-mirror-fail-'));let store;let disposers=[];t.after(()=>{for(const remove of disposers.reverse())remove();store?.close();rmSync(dir,{recursive:true,force:true});});
+  store=new MemoryStore(join(dir,'memory.sqlite'));
   const blocked=join(dir,'directory.md');mkdirSync(blocked);
   const definitions=new Map();const ctx={tools:{register(d){definitions.set(d.name,d);return()=>definitions.delete(d.name);}}};
-  const disposers=registerSessionMemoryTools(ctx,store,d=>d,{markdownPath:blocked});t.after(()=>disposers.reverse().forEach(f=>f()));
+  disposers=registerSessionMemoryTools(ctx,store,d=>d,{markdownPath:blocked});
   const exec={signal:new AbortController().signal};
   const candidate=JSON.parse(await definitions.get('memory_session_propose').execute({text:'用户希望示例包含必要的适用条件。'},exec));
   const result=JSON.parse(await definitions.get('memory_session_confirm').execute({candidateId:candidate.candidateId,approved:true},exec));

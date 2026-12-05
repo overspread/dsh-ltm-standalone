@@ -7,7 +7,7 @@ import { MemoryStore } from '../lib/store.js';
 import { registerMemoryTools } from '../lib/tools.js';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 
-function fixture(t){const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-tools-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const store=new MemoryStore(join(dir,'memory.sqlite'));const definitions=new Map();const ctx={tools:{register(definition){definitions.set(definition.name,definition);return()=>definitions.delete(definition.name);}}};const dispose=registerMemoryTools(ctx,store,definition=>definition,{scopeForExec:exec=>exec.scope??''});return{store,definitions,dispose,exec:{signal:new AbortController().signal}};}
+function fixture(t){const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-tools-'));let store;t.after(()=>{store?.close();rmSync(dir,{recursive:true,force:true});});store=new MemoryStore(join(dir,'memory.sqlite'));const definitions=new Map();const ctx={tools:{register(definition){definitions.set(definition.name,definition);return()=>definitions.delete(definition.name);}}};const dispose=registerMemoryTools(ctx,store,definition=>definition,{scopeForExec:exec=>exec.scope??''});return{store,definitions,dispose,exec:{signal:new AbortController().signal}};}
 
 test('registers the supported ltm tools',async t=>{
   const{store,definitions,dispose,exec}=fixture(t);
@@ -54,8 +54,8 @@ test('honors tool-call cancellation before local work',async()=>{
 });
 
 test('keeps global and current-project memories visible while isolating other projects',async t=>{
-  const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-tools-scope-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
-  const store=new MemoryStore(join(dir,'memory.sqlite'));t.after(()=>store.close());
+  const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-tools-scope-'));let store;t.after(()=>{store?.close();rmSync(dir,{recursive:true,force:true});});
+  store=new MemoryStore(join(dir,'memory.sqlite'));
   const definitions=new Map();const ctx={tools:{register(definition){definitions.set(definition.name,definition);return()=>definitions.delete(definition.name);}}};
   const dispose=registerMemoryTools(ctx,store,definition=>definition,{scopeForExec:exec=>exec.scope??''});
   const signal=new AbortController().signal;const globalExec={signal,scope:''};const aExec={signal,scope:'project-a'};const bExec={signal,scope:'project-b'};

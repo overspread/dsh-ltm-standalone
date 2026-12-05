@@ -9,9 +9,10 @@ import { DuplicateMemoryError, hashContent, MaintenanceConflictError, MemoryStor
 function fixture(t, options={}) {
   const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-maintenance-'));
   const path=join(dir,'memory.sqlite');
-  const store=new MemoryStore(path,options);
-  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
-  return {dir,path,store};
+  const stores=[];const track=store=>{stores.push(store);return store;};
+  t.after(()=>{for(const store of stores.reverse())store.close();rmSync(dir,{recursive:true,force:true});});
+  const store=track(new MemoryStore(path,options));
+  return {dir,path,store,track};
 }
 function guard(record,action,extra={}) {
   return {id:record.id,expectedRevision:record.revision,expectedContentHash:hashContent(record.content),action,...extra};
@@ -70,12 +71,12 @@ test('batch replay returns identical result without new revisions; changed plan 
 });
 
 test('exact export/import restores metadata, every revision, and replay protection',t=>{
-  const {dir,store}=fixture(t);let record=store.save({content:'带来源的历史事实。',sources:[{type:'user',ref:'test:original'}],kind:'constraint',reviewDueAt:'2027-01-01T00:00:00.000Z'});
+  const {dir,store,track}=fixture(t);let record=store.save({content:'带来源的历史事实。',sources:[{type:'user',ref:'test:original'}],kind:'constraint',reviewDueAt:'2027-01-01T00:00:00.000Z'});
   record=store.confirm(record.id,record.revision,{sources:[{type:'tool',ref:'test:verified',observedAt:'2026-12-02T00:00:00.000Z'}]});
   const plan={batchId:'restored-batch',items:[guard(record,'update',{text:'新的表达保留重要范围和条件。',sources:[{type:'repository',ref:'test:source'}]})]};
   const result=store.applyMaintenance(plan),snapshot=store.exportData();
   assert.equal(snapshot.formatVersion,2);assert.equal(snapshot.schemaVersion,3);assert.equal(snapshot.maintenanceBatches.length,1);
-  const restored=new MemoryStore(join(dir,'restored.sqlite'));t.after(()=>restored.close());
+  const restored=track(new MemoryStore(join(dir,'restored.sqlite')));
   assert.deepEqual(restored.importData(snapshot),{imported:1,revisionCount:3,maintenanceBatchCount:1});
   const {exportedAt,...expected}=snapshot;assert.deepEqual(stableSnapshot(restored),expected);
   assert.deepEqual(restored.applyMaintenance(plan),result);assert.equal(restored.history(record.id).length,3);
@@ -83,24 +84,24 @@ test('exact export/import restores metadata, every revision, and replay protecti
 });
 
 test('precise restore bypasses creation dedupe and does not summarize or reconfirm',t=>{
-  const {dir,store}=fixture(t);const first=store.writeMemory({text:'完全相同但来源不同的历史原文。',force:true}).record;
+  const {dir,store,track}=fixture(t);const first=store.writeMemory({text:'完全相同但来源不同的历史原文。',force:true}).record;
   store.writeMemory({text:first.content,force:true,sources:[{type:'user',ref:'test:another-source'}]});
-  const snapshot=store.exportData(),restored=new MemoryStore(join(dir,'exact.sqlite'));t.after(()=>restored.close());
+  const snapshot=store.exportData(),restored=track(new MemoryStore(join(dir,'exact.sqlite')));
   restored.importData(snapshot);assert.equal(restored.list().length,2);assert.equal(restored.get(first.id).content,first.content);assert.equal(restored.get(first.id).createdAt,first.createdAt);assert.equal(restored.get(first.id).lastConfirmedAt,first.lastConfirmedAt);assert.equal(restored.get(first.id).verifiedAt,null);
 });
 
 test('malformed import metadata and incomplete histories leave the destination unchanged',t=>{
-  const {dir,store}=fixture(t);store.save({content:'供恢复合同验证的完整记录。'});const snapshot=store.exportData();
-  const target=new MemoryStore(join(dir,'target.sqlite'));t.after(()=>target.close());
+  const {dir,store,track}=fixture(t);store.save({content:'供恢复合同验证的完整记录。'});const snapshot=store.exportData();
+  const target=track(new MemoryStore(join(dir,'target.sqlite')));
   for(const mutation of [s=>s.revisions.splice(0,1),s=>s.memories[0].sources.push({type:'memory'}),s=>s.revisions[0].lifecycle='retired',s=>s.memories[0].verifiedAt='not-a-date']){
     const malformed=structuredClone(snapshot);mutation(malformed);assert.throws(()=>target.importData(malformed));assert.equal(target.exportData().memories.length,0);
   }
 });
 
 test('read-only preview never creates a database or writes revisions',t=>{
-  const {dir,path,store}=fixture(t);const record=store.save({content:'只读预览必须保持数据原样。'}),plan={batchId:'readonly-preview',items:[guard(record,'retire')]};
+  const {dir,path,store,track}=fixture(t);const record=store.save({content:'只读预览必须保持数据原样。'}),plan={batchId:'readonly-preview',items:[guard(record,'retire')]};
   store.close();const before=readFileSync(path);
-  const reader=new MemoryStore(path,{readOnly:true});
+  const reader=track(new MemoryStore(path,{readOnly:true}));
   assert.equal(reader.previewMaintenance(plan).items[0].id,record.id);
   assert.throws(()=>reader.applyMaintenance(plan),/read-only/);reader.close();
   assert.deepEqual(readFileSync(path),before);
@@ -111,9 +112,9 @@ test('read-only preview never creates a database or writes revisions',t=>{
 });
 
 test('read-only preview observes committed WAL data without changing the main database or WAL',t=>{
-  const {path,store}=fixture(t);const record=store.save({content:'已提交但尚未checkpoint的内容。'}),plan={batchId:'wal-preview',items:[guard(record,'retire')]};
+  const {path,store,track}=fixture(t);const record=store.save({content:'已提交但尚未checkpoint的内容。'}),plan={batchId:'wal-preview',items:[guard(record,'retire')]};
   const dbBefore=readFileSync(path),walBefore=readFileSync(path+'-wal');
-  const reader=new MemoryStore(path,{readOnly:true});
+  const reader=track(new MemoryStore(path,{readOnly:true}));
   assert.equal(reader.previewMaintenance(plan).items[0].before.content,record.content);reader.close();
   assert.deepEqual(readFileSync(path),dbBefore);assert.deepEqual(readFileSync(path+'-wal'),walBefore);
   assert.equal(store.get(record.id).revision,1);
@@ -151,9 +152,9 @@ test('all live write paths reject nonexistent, inconsistent, or wrong-hash inter
 });
 
 test('restore checks internal provenance against snapshot history rather than an empty destination',t=>{
-  const {dir,store}=fixture(t);const source=store.save({content:'记录来源的历史原始正文。'});
+  const {dir,store,track}=fixture(t);const source=store.save({content:'记录来源的历史原始正文。'});
   const linked=store.save({content:'引用已存修订而不是伪造原会话。',sources:[{type:'memory',ref:'memory:'+source.id+'@1',memoryId:source.id,revision:1,hash:hashContent(source.content)}]});
-  const snapshot=store.exportData(),target=new MemoryStore(join(dir,'source-checked.sqlite'));t.after(()=>target.close());
+  const snapshot=store.exportData(),target=track(new MemoryStore(join(dir,'source-checked.sqlite')));
   for(const mutate of [s=>{s.memoryId=999;s.ref='memory:999@1';},s=>{s.hash='0'.repeat(64);},s=>{s.ref='memory:'+source.id+'@999';}]){
     const bad=structuredClone(snapshot);const memory=bad.memories.find(r=>r.id===linked.id),history=bad.revisions.find(r=>r.memoryId===linked.id);
     mutate(memory.sources[0]);history.sources=structuredClone(memory.sources);
@@ -163,9 +164,9 @@ test('restore checks internal provenance against snapshot history rather than an
 });
 
 test('restore rejects incomplete or forged maintenance replay results atomically',t=>{
-  const {dir,store}=fixture(t);const a=store.save({content:'保留需要核验的界面约束。'}),b=store.save({content:'记录中的历史部署和备份约束。'}),c=store.save({content:'一次性指令缺少可复用事实。'});
+  const {dir,store,track}=fixture(t);const a=store.save({content:'保留需要核验的界面约束。'}),b=store.save({content:'记录中的历史部署和备份约束。'}),c=store.save({content:'一次性指令缺少可复用事实。'});
   const plan={batchId:'replay-integrity',items:[guard(a,'update',{text:'界面变更仅限当前项目侧栏。'}),guard(b,'split',{facts:[{text:'历史配置入口按项目文档回查。'},{text:'历史备份状态不能当作当前可用。'}]}),guard(c,'retire')]};
-  const result=store.applyMaintenance(plan),snapshot=store.exportData(),target=new MemoryStore(join(dir,'batch-checked.sqlite'));t.after(()=>target.close());
+  const result=store.applyMaintenance(plan),snapshot=store.exportData(),target=track(new MemoryStore(join(dir,'batch-checked.sqlite')));
   const mutations=[
     s=>{delete s.maintenanceBatches[0].result.items;},
     s=>{s.maintenanceBatches[0].result.items=[];},

@@ -7,10 +7,18 @@ import { MemoryStore } from '../lib/store.js';
 
 function fixture(t, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-ltm-prompt-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const store = new MemoryStore(join(dir, 'memory.sqlite'), options);
-  t.after(() => store.close());
-  return { dir, store };
+  const stores = [];
+  t.after(() => {
+    for (const store of stores.reverse()) store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const openStore = (name, storeOptions = {}) => {
+    const store = new MemoryStore(join(dir, name), storeOptions);
+    stores.push(store);
+    return store;
+  };
+  const store = openStore('memory.sqlite', options);
+  return { dir, store, openStore };
 }
 
 test('reranks exact CJK and phrase matches with the hybrid search score', t => {
@@ -44,11 +52,10 @@ test('enforces a local tokenizer budget and applies escape sequences', t => {
 });
 
 test('loads a tokenizer module during store construction', t => {
-  const { dir } = fixture(t);
+  const { dir, openStore } = fixture(t);
   const tokenizerPath = join(dir, 'tokenizer.cjs');
   writeFileSync(tokenizerPath, 'module.exports = value => Math.ceil(Array.from(value).length / 8);\n');
-  const store = new MemoryStore(join(dir, 'tokenized.sqlite'), { promptTokenizerPath: tokenizerPath });
-  t.after(() => store.close());
+  const store = openStore('tokenized.sqlite', { promptTokenizerPath: tokenizerPath });
   store.save({ title: '本地 tokenizer', content: '内容',tier:'core' });
   const prompt = store.promptText({ itemLimit: 1, charLimit: 1000, tokenLimit: 80 });
   assert.ok(prompt.length > 0);

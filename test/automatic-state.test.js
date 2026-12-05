@@ -34,7 +34,8 @@ test('project and session pauses persist, compose and resume independently', t =
   assert.throws(() => reopened.assertWritable(identity), { code: 'AUTOMATIC_MEMORY_PAUSED' });
   reopened.setPaused({ ...identity, level: 'session', paused: false });
   assert.equal(reopened.status(identity).paused, false);
-  assert.equal(statSync(path).mode & 0o777, 0o600);
+  // Windows mode bits do not represent POSIX owner/group/other permissions or ACL privacy.
+  if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o777, 0o600);
 });
 
 test('resume excludes paused sources and the paused pending cursor but allows later evidence', t => {

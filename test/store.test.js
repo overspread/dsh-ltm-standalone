@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { DEFAULT_DATABASE_PATH, DuplicateMemoryError, MemoryStore, RevisionConflictError, UnsupportedDatabaseError } from '../lib/store.js';
 
-function tempStore(t){const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-test-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));return{dir,store:new MemoryStore(join(dir,'memory.sqlite'))};}
+function tempStore(t){const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-test-'));let store;t.after(()=>{store?.close();rmSync(dir,{recursive:true,force:true});});store=new MemoryStore(join(dir,'memory.sqlite'));return{dir,store};}
 
 test('uses the default DSH memory database path',()=>{
   assert.equal(DEFAULT_DATABASE_PATH,join(homedir(),'.dsh','memory','ltm.db'));

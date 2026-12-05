@@ -9,7 +9,7 @@ import { executeCli, parseCliArguments, runDoctor } from '../lib/cli.js';
 import { V2_SCHEMA_SQL } from '../lib/migration.js';
 import { createHash } from 'node:crypto';
 
-function fixture(t){const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-cli-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));return{dir,db:join(dir,'memory.sqlite')};}
+function fixture(t){const dir=mkdtempSync(join(tmpdir(),'dsh-ltm-cli-'));const resources=[];t.after(()=>{for(const resource of resources.reverse())resource.close();rmSync(dir,{recursive:true,force:true});});return{dir,db:join(dir,'memory.sqlite'),track:resource=>{resources.push(resource);return resource;}};}
 async function invoke(args){let out='';let err='';const status=await executeCli(args,{stdout:{write:text=>{out+=text;}},stderr:{write:text=>{err+=text;}}});return{status,out:out?JSON.parse(out):null,err:err?JSON.parse(err):null};}
 
 test('requires an explicit database path and rejects unknown commands and options',()=>{
@@ -134,7 +134,7 @@ test('read-only CLI commands and maintenance preview never create missing databa
 });
 
 test('maintenance preview leaves a live WAL source byte-for-byte unchanged',async t=>{
-  const{dir,db}=fixture(t);const writer=new MemoryStore(db);t.after(()=>writer.close());const record=writer.writeMemory({text:'WAL 中的旧事实及其例外条件。'}).record;
+  const{dir,db,track}=fixture(t);const writer=track(new MemoryStore(db));const record=writer.writeMemory({text:'WAL 中的旧事实及其例外条件。'}).record;
   const plan={batchId:'wal-preview',items:[{id:record.id,expectedRevision:1,expectedContentHash:createHash('sha256').update(record.content).digest('hex'),action:'update',text:'WAL 事实与例外条件均保留。'}]};
   const planFile=join(dir,'wal-plan.json');writeFileSync(planFile,JSON.stringify(plan));const before=readFileSync(db),walBefore=readFileSync(db+'-wal');
   const result=await invoke(['--db',db,'maintenance','--plan',planFile]);assert.equal(result.status,0);assert.equal(result.out.readOnly,true);assert.deepEqual(readFileSync(db),before);assert.deepEqual(readFileSync(db+'-wal'),walBefore);assert.equal(writer.get(record.id).revision,1);
