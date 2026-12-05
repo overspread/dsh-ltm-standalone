@@ -38,7 +38,7 @@ test('cleans only owned temporary backup files when the final destination cannot
   writer.exec("PRAGMA journal_mode=WAL;CREATE TABLE data(value TEXT);INSERT INTO data VALUES('keep source');");
   const sourceBefore=readFileSync(source);const walBefore=readFileSync(source+'-wal');
   const pending=createConsistentBackup(source,destination);
-  // A dangling link passes existsSync but must still be preserved by exclusive creation.
+  // A dangling link passes existsSync but must still be preserved after async backup work.
   const linkTarget=join(dir,'absent.sqlite');symlinkSync(linkTarget,destination);
   writeFileSync(destination+'-wal','preserve destination WAL');writeFileSync(destination+'-shm','preserve destination SHM');
   await assert.rejects(pending,/already exists/);
@@ -88,6 +88,17 @@ test('backup close failure removes its destination and allows a clean retry',asy
 test('refuses source alias and existing backup destination without replacing data',async t=>{
   const{dir}=fixture(t);const source=join(dir,'source.sqlite');new MemoryStore(source).close();const existing=join(dir,'existing.sqlite');writeFileSync(existing,'preserve');const before=readFileSync(existing);
   await assert.rejects(createConsistentBackup(source,source),/must differ/);await assert.rejects(createConsistentBackup(source,existing),/already exists/);assert.deepEqual(readFileSync(existing),before);
+});
+
+test('refuses an existing dangling backup link without creating its target or changing sidecars',async t=>{
+  const{dir}=fixture(t);const source=join(dir,'source.sqlite');new MemoryStore(source).close();
+  const destination=join(dir,'backup.sqlite');const linkTarget=join(dir,'absent.sqlite');symlinkSync(linkTarget,destination);
+  writeFileSync(destination+'-wal','preserve destination WAL');writeFileSync(destination+'-shm','preserve destination SHM');
+  const sourceBefore=readFileSync(source);
+  await assert.rejects(createConsistentBackup(source,destination),/already exists/);
+  assert.equal(lstatSync(destination).isSymbolicLink(),true);assert.equal(readlinkSync(destination),linkTarget);assert.equal(existsSync(linkTarget),false);
+  assert.equal(readFileSync(destination+'-wal','utf8'),'preserve destination WAL');assert.equal(readFileSync(destination+'-shm','utf8'),'preserve destination SHM');
+  assert.deepEqual(readFileSync(source),sourceBefore);assert.deepEqual(readdirSync(dir).filter(name=>name.startsWith('.backup.sqlite.')),[]);
 });
 
 function legacyFixture(path,{wal=false}={}){
