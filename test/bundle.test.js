@@ -7,7 +7,11 @@ import { test } from 'node:test';
 const root=dirname(dirname(fileURLToPath(import.meta.url)));const manifest=JSON.parse(readFileSync(join(root,'package.json'),'utf8'));const patch=readFileSync(join(root,manifest.dsh.bundle.patch),'utf8');
 
 test('bundle targets an isolated database path and restores config defaults',()=>{
-  assert.equal(manifest.name,'@overspread/dsh-ltm');assert.equal(manifest.private,true);assert.ok(patch.includes(`name: '${manifest.name}'`));assert.ok(patch.includes("dshHomePath('memory/ltm-standalone.db')"));
+  assert.equal(manifest.name,'@overspread/dsh-ltm');
+  assert.notEqual(manifest.private,true);
+  assert.equal(manifest.publishConfig.access,'public');
+  assert.equal(manifest.publishConfig.registry,'https://registry.npmjs.org/');
+  assert.ok(patch.includes(`name: '${manifest.name}'`));assert.ok(patch.includes("dshHomePath('memory/ltm-standalone.db')"));
   for(const key of ['defaultScope','autoProjectScope','escapeSequences','promptRecentCount','promptMaxChars','promptMaxTokens','promptTokenizerPath','maxTextChars','searchLimitDefault','searchLimitMax','promptOrder','dedupeThreshold','dedupeCosineThreshold','staleAfterDays'])assert.match(patch,new RegExp('\\n\\s+'+key+':'));
   assert.match(patch,/memoryMode: null/u);
   assert.match(patch,/memoryModel: null/u);

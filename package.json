@@ -2,7 +2,10 @@
   "name": "@overspread/dsh-ltm",
   "version": "1.2.1",
   "description": "Local, revisioned long-term memory with evidence-bound automatic maintenance for DeepSeek Harness",
-  "private": true,
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
