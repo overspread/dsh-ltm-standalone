@@ -4,7 +4,7 @@ import { registerMemoryTools } from './lib/tools.js';
 import { createScopeResolver } from './lib/scope.js';
 import { registerSessionMemoryTools, SESSION_MEMORY_PROMPT } from './lib/session-memory.js';
 import { registerAutomaticMemoryTools, AUTOMATIC_MEMORY_PROMPT } from './lib/automatic-memory.js';
-import { SESSION_EVIDENCE_PROJECTION, createEvidenceForExec, evidenceForSession } from './lib/session-evidence.js';
+import { SESSION_EVIDENCE_LIMITS, SESSION_EVIDENCE_PROJECTION, createEvidenceForExec, evidenceForSession } from './lib/session-evidence.js';
 import { AutomaticMemoryState, createMemoryWriteGuard } from './lib/automatic-state.js';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import Schema from '@deepseek-ai/schemastery';
@@ -33,6 +33,21 @@ export function resolveMemoryMode(config={}){
   return automatic?'automatic':session?'review':'off';
 }
 
+// Historical omissions remain available in review after finish or a workspace change.
+function evidenceWindowNotice(evidence) {
+  const { events, omittedThroughSeq, lastReviewedSeq, scopeBarrierSeq } = evidence;
+  if (!events.length) return '';
+  if (omittedThroughSeq > Math.max(lastReviewedSeq, scopeBarrierSeq)) {
+    return '较早的未处理来源已超出记忆窗口。审阅时请核对遗漏，不能声称已检查完整会话。';
+  }
+  const limits = SESSION_EVIDENCE_LIMITS;
+  const characters = events.reduce((total, event) => total + Array.from(event.text).length, 0);
+  if (events.length >= limits.events - 1 || characters >= limits.characters - limits.eventCharacters) {
+    return '记忆来源窗口接近上限。如有尚未处理的重要决定或纠正，请及时审阅。普通命令输出无需逐条整理。';
+  }
+  return '';
+}
+
 export async function apply(ctx,config={}){
   const memoryModelForExec=()=>validateMemoryModel(isVolatile(config.memoryModel)?config.memoryModel.get():config.memoryModel);
   memoryModelForExec();
@@ -51,11 +66,12 @@ export async function apply(ctx,config={}){
     const store=new MemoryStore(config.path??DEFAULT_DATABASE_PATH,{staleAfterDays:config.staleAfterDays??90,maxTextChars:config.maxTextChars??2000,dedupeThreshold:config.dedupeThreshold??0.8,dedupeCosineThreshold:config.dedupeCosineThreshold??0.92,promptTokenizerPath:config.promptTokenizerPath});
     const controlState=new AutomaticMemoryState(store.path+'.automatic.sqlite');
     const beforeWrite=createMemoryWriteGuard(controlState,scopeResolver.scopeForExec);
-    let removePrompt;let removeSessionPrompt;let evidenceHandle;
+    let removePrompt;let removeSessionPrompt;let removeWindowPrompt;let evidenceHandle;
     let removeTools=[];let removeSessionTools=[];let removeListener;
     let stopping=false;let generation=0;let requestedMode=initialMode;let modeController;let switching=Promise.resolve();let activationFailed=false;
     const clearMode=async()=>{
       modeController?.abort();
+      if(removeWindowPrompt){removeWindowPrompt();removeWindowPrompt=undefined;}
       if(removeSessionPrompt){removeSessionPrompt();removeSessionPrompt=undefined;}
       for(const dispose of removeSessionTools.splice(0).reverse())dispose();
       const handle=evidenceHandle;evidenceHandle=undefined;
@@ -110,16 +126,18 @@ export async function apply(ctx,config={}){
         }});
         removeSessionPrompt=ctx.systemPrompt.section({
           name:'plugin:dsh-ltm-standalone:automatic-memory',order:promptOrder+1,interpolate:false,
-          text:context=>{
+          text:()=>{
             if(!current())return '';
             const selected=memoryModelForExec();
             const modelNotice=selected?'\n已指定独立整理模型。memory_session_review 会将这次可见来源与已读候选发给该模型，并返回只读 modelPlan 建议。先核对建议，再使用本次 reviewId 经原 memory_session_apply/finish 流程执行；建议不是新授权，不能绕过来源、暂停、版本或查重。modelPlan.status 不是 ready 时应告知整理暂缓，不写入、不 finish，也不悄悄改用当前模型。设置变化后重新 review。':'';
-            if(!context.session)return AUTOMATIC_MEMORY_PROMPT+modelNotice;
-            const evidence=evidenceForSession(handle,context.session);
-            const pending=evidence.events.length;
-            const notice=pending?`当前有${pending}条可检查的新来源，窗口截至seq=${evidence.throughSeq}。`:'当前没有待检查的新来源，不必重复整理。';
-            const omitted=evidence.hasEarlier?'有更早的未处理来源因窗口上限被省略；不能声称已检查完整会话。':'';
-            return AUTOMATIC_MEMORY_PROMPT+'\n'+notice+omitted+modelNotice;
+            return AUTOMATIC_MEMORY_PROMPT+modelNotice;
+          },
+        });
+        removeWindowPrompt=ctx.systemPrompt.section({
+          name:'plugin:dsh-ltm-standalone:memory-window',order:promptOrder+2,interpolate:false,
+          text:context=>{
+            if(!current()||!context.session)return '';
+            return evidenceWindowNotice(evidenceForSession(handle,context.session));
           },
         });
       }

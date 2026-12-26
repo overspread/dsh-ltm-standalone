@@ -71,7 +71,9 @@ test('actual Cordis auto plugin assembles without a Session, commits logged evid
   assert.deepEqual(definitions(ctx.tools).filter(definition => definition.name.startsWith('memory_session_')).map(definition => definition.name), ['memory_session_status', 'memory_session_pause', 'memory_session_review', 'memory_session_apply', 'memory_session_finish']);
   const registryOnly = await ctx.systemPrompt.assemble();
   assert.equal(registryOnly.tools.length, 18);
-  assert.equal(ownedSections(registryOnly).length, 2);
+  assert.deepEqual(ownedSections(registryOnly).map(section => section.name), [
+    'plugin:dsh-ltm-standalone:core-recall', 'plugin:dsh-ltm-standalone:automatic-memory', 'plugin:dsh-ltm-standalone:memory-window',
+  ]);
   assert.match(ownedSections(registryOnly).map(section => section.text).join('\n'), /自主维护长期记忆/u);
 
   const session = ctx.sessions.create('runtime-session', { meta: { cwd: directory } });
@@ -79,7 +81,8 @@ test('actual Cordis auto plugin assembles without a Session, commits logged evid
   const quotation = '以后这个项目优先使用简体中文说明测试结果，并保留失败情况。';
   const userEvent = session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: quotation }] }), { surfaceOp: 'append' });
   const beforeReview = await ctx.systemPrompt.assemble({ session });
-  assert.match(ownedSections(beforeReview).find(section => section.name.endsWith('automatic-memory')).text, /1条可检查的新来源/u);
+  const maintenanceText = assembly => ownedSections(assembly).slice(1).map(section => section.text);
+  assert.deepEqual(maintenanceText(beforeReview), maintenanceText(registryOnly));
   const review = await invoke(agent, 'memory_session_review', { queries: ['简体中文'] });
   assert.equal(review.status, 'review_ready');
   assert.equal(review.sessionId, session.id);
@@ -100,7 +103,7 @@ test('actual Cordis auto plugin assembles without a Session, commits logged evid
   const checkpoint = ctx.sessionProjections.checkpoint(session);
   assert.equal(checkpoint[SESSION_EVIDENCE_PROJECTION.key].val.lastReviewedSeq, userEvent.seq);
   assert.equal(checkpoint[SESSION_EVIDENCE_PROJECTION.key].val.events.length, 0);
-  assert.match(ownedSections(await ctx.systemPrompt.assemble({ session })).find(section => section.name.endsWith('automatic-memory')).text, /没有待检查的新来源/u);
+  assert.deepEqual(maintenanceText(await ctx.systemPrompt.assemble({ session })), maintenanceText(registryOnly));
 
   await fiber.dispose();
   assert.equal(definitions(ctx.tools).length, 0);
@@ -110,6 +113,82 @@ test('actual Cordis auto plugin assembles without a Session, commits logged evid
   assert.equal(ctx.sessionProjections.checkpoint(fresh)[SESSION_EVIDENCE_PROJECTION.key], undefined);
   const readonly = new MemoryStore(database, { readOnly: true });
   try { assert.equal(readonly.get(saved.record.id).content, '本项目优先使用简体中文说明测试结果，同时保留失败情况。'); } finally { readonly.close(); }
+});
+
+// Commit each admission exactly as the agent loop does, so subsequent assemblies
+// compare against the host's actual system-message history.
+async function commandSession(t) {
+  const { ctx, directory, database, invoke } = await fixture(t);
+  await ctx.plugin(memoryPlugin, { path: database, autoProjectScope: false });
+  const session = ctx.sessions.create('command-session', { meta: { cwd: directory } });
+  let step = 0;
+  async function commit() {
+    const assembly = await ctx.systemPrompt.assemble({ session });
+    const updates = assembly.systemUpdates(false);
+    for (const { message, intent } of updates) {
+      session.append('system/message', { turn: 1, step, message }, intent);
+    }
+    return updates.flatMap(({ message }) => message.source.sections.map(section => ({
+      name: section.name, text: message.content[section.contentIndex].text,
+    })));
+  }
+  async function command(text) {
+    const callId = 'bash-' + (++step);
+    session.append('tool/call', { callId, name: 'bash', arguments: '{}' });
+    session.append('tool/result', { message: {
+      id: 'result-' + callId, role: 'tool', toolCallId: callId, source: { kind: 'tool', callId },
+      content: [{ type: 'text', text }],
+    } }, { surfaceOp: 'append' });
+    return commit();
+  }
+  assert.ok((await commit()).some(section => section.name.endsWith(':automatic-memory')));
+  return { session, invoke, command, commit, directory };
+}
+
+function windowUpdate(updates, pattern) {
+  assert.deepEqual(updates.map(section => section.name), ['plugin:dsh-ltm-standalone:memory-window']);
+  assert.match(updates[0].text, pattern);
+  assert.ok(updates[0].text.length < 100);
+}
+
+test('command evidence advances silently and only window transitions issue short updates', async t => {
+  const { session, invoke, command, commit } = await commandSession(t);
+  for (let i = 1; i <= 22; i++) assert.deepEqual(await command('output ' + i), []);
+  const first = await invoke({ session }, 'memory_session_review', {});
+  assert.equal(first.events.length, 22);
+  assert.equal(first.events.at(-1).text, 'output 22');
+  windowUpdate(await command('output 23'), /接近上限/u);
+  assert.deepEqual(await command('output 24'), []);
+  windowUpdate(await command('output 25'), /超出记忆窗口/u);
+  for (let i = 26; i <= 30; i++) assert.deepEqual(await command('output ' + i), []);
+  const review = await invoke({ session }, 'memory_session_review', {});
+  assert.equal(review.events.length, 24);
+  assert.equal(review.events[0].text, 'output 7');
+  assert.equal(review.hasEarlier, true);
+  assert.ok(review.throughSeq > first.throughSeq);
+  const result = await invoke({ session }, 'memory_session_finish', { reviewId: review.reviewId });
+  assert.equal(result.status, 'review_completed');
+  windowUpdate(await commit(), /^$/u);
+  assert.deepEqual(await command('new output'), []);
+  const next = await invoke({ session }, 'memory_session_review', {});
+  assert.deepEqual(next.events.map(event => event.text), ['new output']);
+  assert.equal(next.omittedThroughSeq, review.omittedThroughSeq);
+});
+
+test('window notices count Unicode characters, preserve truncation and reset on workspace change', async t => {
+  const { session, invoke, command, commit, directory } = await commandSession(t);
+  const large = '📦'.repeat(4000);
+  assert.deepEqual(await command(large + 'tail'), []);
+  assert.deepEqual(await command(large), []);
+  const review = await invoke({ session }, 'memory_session_review', { recover: false });
+  assert.equal(review.events[0].truncated, true);
+  assert.equal(review.events[0].text, large);
+  windowUpdate(await command(large), /接近上限/u);
+  assert.deepEqual(await command(large), []);
+  windowUpdate(await command('overflow'), /超出记忆窗口/u);
+  session.append('workspace-root/change', { cwd: join(directory, 'other') });
+  windowUpdate(await commit(), /^$/u);
+  assert.deepEqual(await command('new workspace'), []);
 });
 
 test('actual Cordis plugin retains explicit manual mode and never registers automatic tools in it', async t => {
@@ -268,7 +347,7 @@ test('failed live activation can retry the same mode after the projection confli
   await assert.rejects(oldConfirm.execute({ candidateId: candidate.candidateId, approved: true }, { agent: { session }, signal: new AbortController().signal }), /mode changed/u);
   await conflict.dispose();
   await switchMode(ctx, fiber, 'automatic', 18);
-  assert.equal(ownedSections(await ctx.systemPrompt.assemble()).length, 2);
+  assert.equal(ownedSections(await ctx.systemPrompt.assemble()).length, 3);
   const activeReview = ctx.tools.get('memory_session_review');
   ctx.emit('loader/volatile-update', [['memoryMode']]);
   await new Promise(resolve => setImmediate(resolve));
@@ -317,7 +396,7 @@ test('live mode switches invalidate retained tools and candidates while preservi
   ctx.emit('loader/volatile-update',[['memoryMode']]);
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(ctx.tools.get('memory_session_review'),active);
-  assert.equal(ownedSections(await ctx.systemPrompt.assemble({session})).length,2);
+  assert.equal(ownedSections(await ctx.systemPrompt.assemble({session})).length,3);
   const check=new MemoryStore(database,{readOnly:true});
   try{assert.equal(check.list().length,0);}finally{check.close();}
   const beforeUnload=ctx.sessionProjections.checkpoint(session)[SESSION_EVIDENCE_PROJECTION.key];
