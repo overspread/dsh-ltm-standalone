@@ -47,3 +47,17 @@ test('project pause survives process death and prevents fresh automatic review a
   assert.deepEqual(reopened.value.records, []);
   assert.ok(!JSON.stringify(reopened.value.status).includes('保留失败原因'));
 });
+
+
+test('a preflight rejection remains discoverable after process death and requires explicit disposition', { skip: process.platform === 'win32' }, t => {
+  const directory = fixture(t);
+  const rejected = run(directory, 'reject-exit');
+  assert.equal(rejected.signal, 'SIGKILL');
+  const { receiptId } = rejected.value;
+  const resolved = run(directory, 'dispose-rejection', receiptId);
+  assert.equal(resolved.status, 0, resolved.stderr);
+  assert.deepEqual(resolved.value.review.map(({ id, status, code }) => [id, status, code]), [[receiptId, 'needs_review', 'quote_mismatch']]);
+  assert.deepEqual(resolved.value.before.unresolvedReceiptIds, [receiptId]);
+  assert.equal(resolved.value.after.status, 'review_completed');
+  assert.deepEqual(resolved.value.records, []);
+});

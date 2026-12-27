@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Long-term memory",
-    "description": "Keep useful preferences, decisions and constraints in local SQLite with revision history and sources. Choose automatic memory, approval for each memory, or disable session memory. Use the session model or select a configured model for suggestions. No background summarizer. Plaintext data may enter model requests and incur charges."
+    "description": "Keep useful preferences, decisions and constraints in local SQLite with revision history and sources. Choose automatic memory, approval for each memory, or disable session memory, and independently toggle Markdown sync. Use the session model or select a configured model for suggestions. No background summarizer. Plaintext data may enter model requests and incur charges."
   }
 }

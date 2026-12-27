@@ -158,8 +158,8 @@ test('maintenance update and split preserve inheritance and accept only explicit
 
 test('schema-3 export shape and complete applicability histories roundtrip without top-level schema changes', t => {
   const { store, directory, path } = fixture(t);
-  let record = store.save({ text: 'Exported bounded fact.', validFrom: begin, validUntil: end });
-  record = store.update(record.id, { validUntil: later }, record.revision);
+  const record = store.save({ text: 'Exported bounded fact.', validFrom: begin, validUntil: end });
+  store.update(record.id, { validUntil: later }, record.revision);
   const exported = store.exportData();
   assert.equal(exported.schemaVersion, 3);
   assert.equal(SCHEMA_VERSION, 3);

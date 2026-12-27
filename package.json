@@ -2,7 +2,10 @@
   "name": "@overspread/dsh-ltm",
   "version": "1.2.1",
   "description": "Local, revisioned long-term memory with evidence-bound automatic maintenance for DeepSeek Harness",
-  "private": true,
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -14,7 +17,7 @@
   },
   "type": "module",
   "scripts": {
-    "check": "node --check index.js && node --check cli.js && node --check client.js && node --check lib/memory-model.js && node --check lib/store.js && node --check lib/tools.js && node --check lib/scope.js && node --check lib/cli.js && node --check lib/is-main.js && node --check lib/migration.js && node --check lib/session-memory.js && node --check lib/automatic-memory.js && node --check lib/session-evidence.js && node --check lib/automatic-state.js && node --check lib/recall-query.js && node --check lib/fact-validity.js && node --check scripts/benchmark-memory.mjs && node --check scripts/evaluate-memory.mjs && node --check scripts/verify-release.mjs",
+    "check": "node --check index.js && node --check cli.js && node --check client.js && node --check lib/memory-model.js && node --check lib/text.js && node --check lib/store.js && node --check lib/tools.js && node --check lib/scope.js && node --check lib/cli.js && node --check lib/is-main.js && node --check lib/migration.js && node --check lib/session-memory.js && node --check lib/automatic-memory.js && node --check lib/session-evidence.js && node --check lib/automatic-state.js && node --check lib/recall-query.js && node --check lib/fact-validity.js && node --check scripts/benchmark-memory.mjs && node --check scripts/evaluate-memory.mjs && node --check scripts/verify-release.mjs",
     "ltm": "node cli.js",
     "test": "node --test",
     "eval:semantic": "node scripts/evaluate-memory.mjs",
@@ -41,12 +44,12 @@
   ],
   "engines": {
     "node": ">=24.0.0",
-    "dsh": "^0.2.3-alpha.2"
+    "dsh": "=0.4.0-alpha.2"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": "^0.2.3-alpha.2",
+    "@deepseek-ai/dsh-tools": "=0.4.0-alpha.2",
     "zod": "^4.6.6",
-    "@deepseek-ai/dsh-llm": "^0.2.3-alpha.2",
+    "@deepseek-ai/dsh-llm": "=0.4.0-alpha.2",
     "@deepseek-ai/schemastery": "~3.20.0-alpha.2",
     "@deepseek-ai/cosmokit": "~1.10.0-alpha.2"
   },

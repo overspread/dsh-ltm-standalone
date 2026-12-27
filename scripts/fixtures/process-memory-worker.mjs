@@ -37,6 +37,16 @@ try {
     await invoke('memory_session_apply', createArgs(review.reviewId));
     const finished = await invoke('memory_session_finish', { reviewId: review.reviewId }); emit({ finished });
     process.kill(process.pid, 'SIGKILL');
+  } else if (mode === 'reject-exit') {
+    const review = await invoke('memory_session_review', {});
+    try { await invoke('memory_session_apply', { ...createArgs(review.reviewId), evidence: [{ seq: 0, quote: 'invented' }] }); }
+    catch (error) { if (!error.receiptId) throw error; emit({ receiptId: error.receiptId }); process.kill(process.pid, 'SIGKILL'); }
+    throw new Error('Expected a rejected apply.');
+  } else if (mode === 'dispose-rejection') {
+    const review = await invoke('memory_session_review', {});
+    const before = await invoke('memory_session_finish', { reviewId: review.reviewId });
+    await invoke('memory_session_apply', { reviewId: review.reviewId, action: 'skip', reason: 'Reviewed synthetic rejection.', resolveReceiptIds: [staleReviewId] });
+    emit({ review: review.unresolved, before, after: await invoke('memory_session_finish', { reviewId: review.reviewId }), records: store.list() });
   } else if (mode === 'pause-exit') {
     await invoke('memory_session_pause', { level: 'project' }); emit({ paused: true });
     process.kill(process.pid, 'SIGKILL');

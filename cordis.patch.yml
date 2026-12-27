@@ -21,4 +21,5 @@
         sessionMemoryEnabled: false
         automaticMemoryEnabled: true
         memoryModel: null
+        sessionMemoryMarkdownEnabled: true
         sessionMemoryMarkdownPath: !!js dshHomePath('memory/entries-standalone.md')

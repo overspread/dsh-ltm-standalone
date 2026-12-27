@@ -188,3 +188,242 @@ test('PTC source recovery still requires the actual matching root and dispatch s
   assert.deepEqual(recovered.events.map(event => [event.seq, event.type]), [[2, 'tool/ptc-dispatch']]);
   assert.equal(recovered.events[0].text.length, 4100);
 });
+
+
+test('long reviewed history recovers only the pending interval within the original total budget', async () => {
+  const log = Array.from({ length: 700 }, (_, seq) => filler(seq));
+  log[599] = user(599, 'An earlier reviewed fact.');
+  log[650] = user(650, 'x'.repeat(4100) + ' Keep the full condition.');
+  log[699] = user(699, 'A later statement must remain visible.');
+  const h = harness(log, { lastReviewedSeq: 599 });
+  const original = JSON.stringify(h.state);
+  const recovered = await h.recover();
+  assert.equal(recovered.recovery.status, 'recovered');
+  assert.deepEqual(recovered.events.map(event => event.seq), [650, 699]);
+  assert.equal(recovered.events[0].text, log[650].data.content[0].text);
+  assert.equal(h.requests[0].seq, 600);
+  assert.ok(h.requests.reduce((n, request) => n + request.after + 1, 0) <= limits.rawEvents);
+  assert.equal(JSON.stringify(h.state), original);
+});
+
+test('long unreviewed intervals stay held instead of reading only a convenient truncated event', async () => {
+  const log = Array.from({ length: 700 }, (_, seq) => filler(seq));
+  log[600] = user(600, 'x'.repeat(4100));
+  const h = harness(log);
+  const recovered = await h.recover();
+  assert.equal(recovered.recovery.code, 'recovery_budget_exceeded');
+  assert.equal(h.requests.length, 0);
+  assert.equal(recovered.events[0].truncated, true);
+});
+
+test('shortened long recovery refuses native results whose call start lies in the reviewed prefix', async () => {
+  const log = Array.from({ length: 700 }, (_, seq) => filler(seq));
+  log[598] = call(598, 'shell', 'crossing');
+  log[599] = user(599, 'A reviewed fact.');
+  log[630] = result(630, 'crossing', 'A correction in a crossing tool result.');
+  log[699] = user(699, 'x'.repeat(4100));
+  const h = harness(log, { lastReviewedSeq: 599 });
+  const original = JSON.stringify(h.state);
+  const recovered = await h.recover();
+  assert.equal(recovered.recovery.code, 'recovery_pairing_incomplete');
+  assert.deepEqual(recovered.events, h.provider(h.exec).events);
+  assert.equal(h.requests.length, 1, 'No second replay can consume another raw budget.');
+  assert.equal(JSON.stringify(h.state), original);
+});
+
+test('shortened long recovery still pairs native calls that begin inside the pending interval', async () => {
+  const log = Array.from({ length: 700 }, (_, seq) => filler(seq));
+  log[599] = user(599, 'A reviewed fact.');
+  log[630] = call(630, 'shell', 'local');
+  log[699] = result(699, 'local', 'x'.repeat(4100));
+  const h = harness(log, { lastReviewedSeq: 599 });
+  const recovered = await h.recover();
+  assert.equal(recovered.recovery.status, 'recovered');
+  assert.deepEqual(recovered.events.map(event => event.seq), [699]);
+});
+
+test('shortened long recovery refuses PTC results and dispatch starts without their crossing parent', async () => {
+  const args = { command: 'version' };
+  const start = { seq: 598, time: 598000, type: 'tool/ptc-dispatch-start', data: { rootCallId: 'program', parentCallId: 'program', subCallId: 'sub', name: 'shell', arguments: args } };
+  const settled = { seq: 630, time: 630000, type: 'tool/ptc-dispatch', data: { ...start.data, isError: false, content: [{ type: 'text', text: 'x'.repeat(4100) }] } };
+  for (const crossing of ['dispatch', 'parent']) {
+    const log = Array.from({ length: 700 }, (_, seq) => filler(seq));
+    log[597] = call(597, 'run_code', 'program');
+    log[599] = user(599, 'A reviewed fact.');
+    if (crossing === 'dispatch') log[598] = start;
+    else log[620] = { ...start, seq: 620, time: 620000 };
+    log[630] = settled;
+    const h = harness(log, { lastReviewedSeq: 599 });
+    const recovered = await h.recover();
+    assert.equal(recovered.recovery.code, 'recovery_pairing_incomplete');
+    assert.deepEqual(recovered.events, h.provider(h.exec).events);
+  }
+});
+
+
+test('shortened long recovery excludes paired memory echoes without treating them as a source gap', async () => {
+  const log = Array.from({ length: 700 }, (_, seq) => filler(seq));
+  log[599] = user(599, 'A reviewed fact.');
+  log[600] = call(600, 'memory_session_status', 'status');
+  log[601] = result(601, 'status', 'Recalled memory text is not a fresh source.');
+  log[610] = call(610, 'run_code', 'program');
+  const data = { rootCallId: 'program', parentCallId: 'program', subCallId: 'recall', name: 'memory_search', arguments: { query: 'old' } };
+  log[611] = { seq: 611, time: 611000, type: 'tool/ptc-dispatch-start', data };
+  log[612] = { seq: 612, time: 612000, type: 'tool/ptc-dispatch', data: { ...data, isError: false, content: [{ type: 'text', text: 'A memory echo.' }] } };
+  log[613] = result(613, 'program', 'A program echo.');
+  log[699] = user(699, 'x'.repeat(4100));
+  const h = harness(log, { lastReviewedSeq: 599 });
+  const recovered = await h.recover();
+  assert.equal(recovered.recovery.status, 'recovered');
+  assert.deepEqual(recovered.events.map(event => event.seq), [699]);
+});
+
+test('visible recovery restores committed full Unicode text in a long unreviewed session without moving gaps', async () => {
+  const log = Array.from({ length: 700 }, (_, seq) => filler(seq));
+  log[600] = user(600, '🦊'.repeat(4100) + ' This was a quotation. Do not remember it.');
+  log[699] = user(699, 'A later user statement.');
+  const h = harness(log);
+  const before = JSON.stringify(h.state);
+  const recovered = await h.provider(h.exec, { recover: true, preferVisible: true });
+  assert.deepEqual(recovered.recovery, { status: 'recovered', code: 'visible_sources_restored' });
+  assert.equal(recovered.events[0].text, log[600].data.content[0].text);
+  assert.equal(recovered.events[0].truncated, false);
+  assert.equal(recovered.events[1].text, 'A later user statement.');
+  assert.deepEqual(h.requests, [{ sessionId: 'recovery-session', seq: 600, before: 0, after: 0 }]);
+  assert.equal(recovered.lastReviewedSeq, -1);
+  assert.equal(recovered.omittedThroughSeq, h.state.omittedThroughSeq);
+  assert.equal(JSON.stringify(h.state), before);
+});
+
+test('visible recovery preserves omission markers and does not recover sources already evicted', async () => {
+  const log = Array.from({ length: 26 }, (_, seq) => user(seq, seq === 25 ? 'x'.repeat(4100) : 'fact-' + seq));
+  const h = harness(log);
+  assert.ok(h.state.omittedThroughSeq >= 0);
+  const recovered = await h.provider(h.exec, { recover: true, preferVisible: true });
+  assert.equal(recovered.recovery.code, 'visible_sources_restored');
+  assert.deepEqual(recovered.events.map(item => item.seq), h.state.events.map(item => item.seq));
+  assert.equal(recovered.omittedThroughSeq, h.state.omittedThroughSeq);
+  assert.equal(recovered.hasEarlier, true);
+  assert.equal(recovered.incomplete, true);
+});
+
+test('visible recovery enforces combined full-text and raw-event character budgets', async () => {
+  const exact = harness([user(0, 'x'.repeat(limits.characters))]);
+  assert.equal((await exact.provider(exact.exec, { recover: true, preferVisible: true })).recovery.status, 'recovered');
+  const tooLong = harness([user(0, 'x'.repeat(limits.characters + 1))]);
+  assert.equal((await tooLong.provider(tooLong.exec, { recover: true, preferVisible: true })).recovery.code, 'recovery_budget_exceeded');
+  assert.equal(tooLong.requests.length, 0);
+  const combined = harness([user(0, 'x'.repeat(20000)), user(1, 'y'.repeat(13000))]);
+  const partial = await combined.provider(combined.exec, { recover: true, preferVisible: true });
+  assert.equal(partial.recovery.code, 'visible_sources_partially_restored');
+  assert.equal(partial.incomplete, true);
+  assert.deepEqual(partial.events.map(event => [event.seq, event.truncated]), [[0, true], [1, false]]);
+  assert.deepEqual(combined.requests.map(request => request.seq), [1]);
+  const raw = harness([user(0, 'x'.repeat(4100))], { transform(window) {
+    window.events[0].data.unrelated = 'a'.repeat(limits.rawCharacters);
+    return window;
+  } });
+  assert.equal((await raw.provider(raw.exec, { recover: true, preferVisible: true })).recovery.code, 'recovery_budget_exceeded');
+});
+
+test('visible recovery rejects changed hidden tails even when prefix and full length still match', async () => {
+  for (const transform of [
+    window => { window.events[0].data.content[0].text = 'x'.repeat(4100) + ' altered'; return window; },
+    window => { window.events[0].data.content[0].text = 'x'.repeat(4099) + 'y'; return window; },
+    window => { window.events[0].time += 1; return window; },
+    window => { window.events[0].data.source.kind = 'synthetic'; return window; },
+  ]) {
+    const h = harness([user(0, 'x'.repeat(4100))], { transform });
+    const before = JSON.stringify(h.state);
+    const recovered = await h.provider(h.exec, { recover: true, preferVisible: true });
+    assert.equal(recovered.recovery.code, 'recovery_source_mismatch');
+    assert.deepEqual(recovered.events, h.provider(h.exec).events);
+    assert.equal(JSON.stringify(h.state), before);
+  }
+});
+
+test('visible recovery returns no partially restored evidence after a mismatch following a verified source', async () => {
+  const h = harness([user(0, 'x'.repeat(4100)), user(1, 'y'.repeat(4100))], { transform(window, request) {
+    if (request.seq === 0) window.events[0].data.content[0].text = 'x'.repeat(4099) + 'z';
+    return window;
+  } });
+  const recovered = await h.provider(h.exec, { recover: true, preferVisible: true });
+  assert.equal(recovered.recovery.code, 'recovery_source_mismatch');
+  assert.equal(recovered.events[0].text.length, 4000);
+  assert.equal(recovered.events[1].text.length, 4000);
+  assert.deepEqual(h.requests.map(request => request.seq), [1, 0]);
+});
+
+test('visible recovery falls back to bounded replay when a legacy checkpoint lacks a full digest', async () => {
+  const short = harness([user(0, 'x'.repeat(4100))]);
+  for (const event of short.state.events) { delete event.fullHash; delete event.fullLength; }
+  const recovered = await short.provider(short.exec, { recover: true, preferVisible: true });
+  assert.equal(recovered.recovery.code, 'complete_current_scope');
+  assert.equal(recovered.events[0].text.length, 4100);
+  const log = Array.from({ length: 700 }, (_, seq) => filler(seq));
+  log[699] = user(699, 'x'.repeat(4100));
+  const long = harness(log);
+  delete long.state.events[0].fullHash;
+  delete long.state.events[0].fullLength;
+  assert.equal((await long.provider(long.exec, { recover: true, preferVisible: true })).recovery.code, 'recovery_budget_exceeded');
+  assert.equal(long.requests.length, 0);
+});
+
+test('visible recovery restores accepted native and PTC results and rejects reclassified errors', async () => {
+  const args = { command: 'version' };
+  const start = { seq: 1, time: 1000, type: 'tool/ptc-dispatch-start', data: { rootCallId: 'program', parentCallId: 'program', subCallId: 'sub', name: 'shell', arguments: args } };
+  const settled = { seq: 2, time: 2000, type: 'tool/ptc-dispatch', data: { ...start.data, isError: false, content: [{ type: 'text', text: 'x'.repeat(4100) }] } };
+  const cases = [
+    { log: [call(0, 'shell', 'native'), result(1, 'native', 'x'.repeat(4100))], seq: 1 },
+    { log: [call(0, 'run_code', 'program'), start, settled], seq: 2 },
+  ];
+  for (const item of cases) {
+    const h = harness(item.log);
+    const recovered = await h.provider(h.exec, { recover: true, preferVisible: true });
+    assert.equal(recovered.recovery.code, 'visible_sources_restored');
+    assert.equal(recovered.events[0].text.length, 4100);
+    assert.equal(h.requests[0].seq, item.seq);
+    const bad = harness(item.log, { transform(window) {
+      if (window.events[0].type === 'tool/result') window.events[0].data.message.isError = true;
+      else window.events[0].data.isError = true;
+      return window;
+    } });
+    assert.equal((await bad.provider(bad.exec, { recover: true, preferVisible: true })).recovery.code, 'recovery_source_mismatch');
+  }
+});
+
+test('visible recovery validates exact windows and keeps read failures sanitized', async () => {
+  for (const transform of [
+    window => ({ ...window, startSeq: 1 }),
+    window => ({ ...window, events: [] }),
+    window => ({ ...window, target: { ...window.target, seq: 1 } }),
+  ]) {
+    const h = harness([user(0, 'x'.repeat(4100))], { transform });
+    assert.equal((await h.provider(h.exec, { recover: true, preferVisible: true })).recovery.code, 'recovery_invalid_window');
+  }
+  const missing = harness([user(0, 'x'.repeat(4100))], { service: false });
+  assert.equal((await missing.provider(missing.exec, { recover: true, preferVisible: true })).recovery.code, 'recovery_unavailable');
+  const failed = harness([user(0, 'x'.repeat(4100))], { beforeRead() { throw new Error('Private source details'); } });
+  const outcome = await failed.provider(failed.exec, { recover: true, preferVisible: true });
+  assert.equal(outcome.recovery.code, 'recovery_read_failed');
+  assert.equal(JSON.stringify(outcome).includes('Private source details'), false);
+});
+
+test('visible recovery aborts on asynchronous source, scope and cancellation changes', async () => {
+  const changed = harness([user(0, 'x'.repeat(4100))], { beforeRead({ append }) { append(user(1, 'Withdraw my previous request.')); } });
+  await assert.rejects(changed.provider(changed.exec, { recover: true, preferVisible: true }), /changed during recovery/);
+  const scope = harness([user(0, 'x'.repeat(4100))], { beforeRead({ setScope }) { setScope('other'); } });
+  await assert.rejects(scope.provider(scope.exec, { recover: true, preferVisible: true }), /changed during recovery/);
+  const cancelled = harness([user(0, 'x'.repeat(4100))], { beforeRead({ controller }) { controller.abort(); } });
+  await assert.rejects(cancelled.provider(cancelled.exec, { recover: true, preferVisible: true }), /cancelled/);
+});
+
+test('visible recovery restores a later user message without fetching earlier oversized tool output', async () => {
+  const full = '新决定：项目的示例将长期使用简体中文。' + 'x'.repeat(4100);
+  const h = harness([call(0, 'read_file', 'file'), result(1, 'file', 'x'.repeat(49900)), user(2, full)]);
+  const restored = await h.provider(h.exec, { recover: true, preferVisible: true });
+  assert.equal(restored.recovery.code, 'visible_sources_partially_restored');
+  assert.deepEqual(h.requests.map(request => request.seq), [2]);
+  assert.equal(restored.events[0].truncated, true);
+  assert.equal(restored.events[1].text, full);
+});

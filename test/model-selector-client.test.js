@@ -21,6 +21,8 @@ function browserEntry(imports = {}) {
 const { createModelSettingsController } = browserEntry();
 const route = (provider = 'provider-a', model = 'model-a') => ({ provider, model });
 const plain = value => JSON.parse(JSON.stringify(value));
+const textOf = node => typeof node === 'string' || typeof node === 'number' ? String(node) : Array.isArray(node) ? node.map(textOf).join('') : textOf(node?.children ?? []);
+const menuInput = menu => menu.props.anchor.children.find(child => child?.type === 'input');
 const key = value => value === null ? '' : JSON.stringify([value.provider, value.model]);
 function deferred() {
   let resolve;
@@ -29,7 +31,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 function catalog(groups = [{ id: 'provider-a', name: 'Provider A', models: [{ id: 'model-a', name: 'Model A' }] }], failures = []) {
-  return { ok: true, value: { groups, failures } };
+  return { ok: true, value: { default: route(), routableProviders: groups.filter(group => group.models.length > 0).map(group => group.id), groups, failures } };
 }
 function fixture({ memoryModel = null, memoryMode = null, value = {}, writable = true, loadCatalog = async () => catalog(), mutate, controllerOptions = {} } = {}) {
   const listeners = new Set();
@@ -86,6 +88,9 @@ test('browser model selector defaults to the session and does not request a cata
   assert.equal(f.controller.getSnapshot().selected, null);
   assert.equal(f.controller.getSnapshot().selectedKey, '');
   assert.equal(f.controller.getSnapshot().dirty, false);
+  assert.equal(f.controller.getSnapshot().markdownEnabled, true);
+  assert.equal(f.controller.getSnapshot().savedMarkdownEnabled, true);
+  assert.equal(f.controller.getSnapshot().markdownPath, null);
   assert.equal(calls, 0);
   await f.controller.save();
   assert.equal(f.writes.length, 0);
@@ -203,6 +208,158 @@ test('browser model selector ignores superseded directory responses and cleans s
   assert.equal(f.listeners.size, 0);
 });
 
+test('catalog invalidation coalesces a burst into one follow-up request', async () => {
+  const pending = [deferred(), deferred()];
+  let calls = 0;
+  const f = fixture({ loadCatalog: () => pending[calls++].promise });
+  try {
+    f.controller.invalidateCatalog();
+    assert.equal(calls, 0);
+    const first = f.controller.refreshCatalog();
+    for (let i = 0; i < 20; i++) f.controller.invalidateCatalog();
+    assert.equal(calls, 1);
+    pending[0].resolve(catalog());
+    await first;
+    assert.equal(calls, 2);
+    assert.equal(f.controller.getSnapshot().catalogStatus, 'loading');
+    pending[1].resolve(catalog([]));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 2);
+    assert.equal(f.controller.getSnapshot().catalogStatus, 'ready');
+    assert.equal(f.controller.getSnapshot().candidates.length, 0);
+  } finally { f.controller.dispose(); }
+});
+
+test('manual catalog refresh supersedes a queued invalidation and ignores the old result', async () => {
+  const pending = [deferred(), deferred()];
+  let calls = 0;
+  const f = fixture({ loadCatalog: () => pending[calls++].promise });
+  try {
+    const first = f.controller.refreshCatalog();
+    f.controller.invalidateCatalog();
+    const forced = f.controller.refreshCatalog();
+    assert.equal(calls, 2);
+    pending[1].resolve(catalog([]));
+    await forced;
+    pending[0].resolve(catalog());
+    await first;
+    assert.equal(calls, 2);
+    assert.equal(f.controller.getSnapshot().candidates.length, 0);
+  } finally { f.controller.dispose(); }
+});
+
+test('connection reset and disposal cancel queued catalog refreshes', async () => {
+  for (const finish of ['resetConnection', 'dispose']) {
+    const pending = deferred();
+    let calls = 0;
+    const f = fixture({ loadCatalog: () => { calls++; return pending.promise; } });
+    const first = f.controller.refreshCatalog();
+    f.controller.invalidateCatalog();
+    f.controller[finish]();
+    pending.resolve(catalog());
+    await first;
+    assert.equal(calls, 1);
+    assert.equal(f.controller.getSnapshot().candidates.length, 0);
+    f.controller.dispose();
+  }
+});
+
+test('reverting every staged field follows later external settings without a false conflict', async () => {
+  const cases = [
+    { edit: c => c.selectMode('off'), revert: c => c.selectMode('automatic'), value: { memoryMode: 'review' }, check: s => assert.equal(s.mode, 'review') },
+    { edit: c => c.select(key(route())), revert: c => c.select(''), value: { memoryModel: route() }, check: s => assert.deepEqual(plain(s.selected), route()) },
+    { edit: c => c.selectMarkdownEnabled(false), revert: c => c.selectMarkdownEnabled(true), value: { sessionMemoryMarkdownEnabled: false }, check: s => assert.equal(s.markdownEnabled, false) },
+  ];
+  for (const scenario of cases) {
+    const f = fixture();
+    try {
+      await f.controller.refreshCatalog();
+      scenario.edit(f.controller);
+      assert.equal(f.controller.getSnapshot().dirty, true);
+      scenario.revert(f.controller);
+      assert.equal(f.controller.getSnapshot().dirty, false);
+      f.update({ revision: 4, value: { ...f.host().value, ...scenario.value } });
+      const state = f.controller.getSnapshot();
+      assert.equal(state.dirty, false);
+      assert.equal(state.conflicted, false);
+      scenario.check(state);
+      assert.equal(f.writes.length, 0);
+    } finally { f.controller.dispose(); }
+  }
+});
+
+test('reverting one field preserves another field that is still staged', async () => {
+  const f = fixture();
+  try {
+    await f.controller.refreshCatalog();
+    f.controller.select(key(route()));
+    f.controller.selectMode('off');
+    f.controller.selectMode('automatic');
+    assert.equal(f.controller.getSnapshot().modelDirty, true);
+    assert.equal(f.controller.getSnapshot().modeDirty, false);
+    await f.controller.save();
+    assert.deepEqual(f.writes, [{ revision: 3, ops: [{ op: 'set', path: ['memoryModel'], value: route() }] }]);
+  } finally { f.controller.dispose(); }
+});
+
+test('reverting fields cannot clear an unconfirmed save', async () => {
+  const f = fixture({ mutate: async () => { throw new Error('Synthetic acknowledgement loss'); } });
+  try {
+    f.controller.selectMode('off');
+    await f.controller.save();
+    f.controller.selectMode('automatic');
+    assert.equal(f.controller.getSnapshot().uncertain, true);
+    assert.equal(f.controller.getSnapshot().invalid, true);
+    await f.controller.save();
+    assert.equal(f.writes.length, 1);
+  } finally { f.controller.dispose(); }
+});
+
+test('a rejected save with a recovered revision can retry after one explicit reselect', async () => {
+  let attempts = 0;
+  const f = fixture({ mutate: async ops => {
+    attempts++;
+    if (attempts === 1) {
+      f.update({ revision: 4, value: { ...f.host().value, memoryMode: 'review' } });
+      return false;
+    }
+    f.update({ revision: 5, value: { ...f.host().value, memoryMode: ops[0].value } });
+    return true;
+  } });
+  try {
+    f.controller.selectMode('off');
+    await f.controller.save();
+    assert.equal(f.controller.getSnapshot().failed, true);
+    assert.equal(f.controller.getSnapshot().conflicted, true);
+    assert.equal(f.controller.getSnapshot().invalid, true);
+    assert.equal(f.controller.getSnapshot().uncertain, false);
+    f.controller.selectMode('off');
+    assert.equal(f.controller.getSnapshot().invalid, false);
+    await f.controller.save();
+    assert.deepEqual(f.writes.map(write => write.revision), [3, 4]);
+    assert.equal(f.host().value.memoryMode, 'off');
+    assert.equal(f.controller.getSnapshot().dirty, false);
+  } finally { f.controller.dispose(); }
+});
+
+test('a rejected save adopts a recovered revision that already matches the desired settings', async () => {
+  const f = fixture({ mutate: async () => {
+    f.update({ revision: 4, value: { ...f.host().value, memoryMode: 'off' } });
+    return false;
+  } });
+  try {
+    f.controller.selectMode('off');
+    await f.controller.save();
+    assert.equal(f.controller.getSnapshot().dirty, false);
+    assert.equal(f.controller.getSnapshot().failed, false);
+    assert.equal(f.controller.getSnapshot().conflicted, false);
+    f.update({ revision: 5, value: { ...f.host().value, memoryMode: 'review' } });
+    assert.equal(f.controller.getSnapshot().mode, 'review');
+    assert.equal(f.controller.getSnapshot().dirty, false);
+    assert.equal(f.writes.length, 1);
+  } finally { f.controller.dispose(); }
+});
+
 test('browser model selector refuses readonly writes and resets pending state on reconnect', async () => {
   const readonly = fixture({ writable: false });
   await readonly.controller.refreshCatalog();
@@ -266,24 +423,28 @@ test('browser mode selector preserves inherited legacy choices until an explicit
   }
 });
 
-test('browser mode and model share one atomic mutation and revision fence', async () => {
+test('browser mode, model and Markdown sync share one atomic mutation and revision fence', async () => {
   const f = fixture({ value: { automaticMemoryEnabled: false, sessionMemoryEnabled: true, unrelated: 'preserve' } });
   await f.controller.refreshCatalog();
   f.controller.selectMode('automatic');
   f.controller.select(key(route()));
+  f.controller.selectMarkdownEnabled(false);
   assert.equal(f.writes.length, 0);
   assert.equal(f.controller.getSnapshot().modeDirty, true);
   assert.equal(f.controller.getSnapshot().modelDirty, true);
+  assert.equal(f.controller.getSnapshot().markdownDirty, true);
   await f.controller.save();
   assert.deepEqual(f.writes, [{ revision: 3, ops: [
     { op: 'set', path: ['memoryMode'], value: 'automatic' },
     { op: 'set', path: ['memoryModel'], value: route() },
+    { op: 'set', path: ['sessionMemoryMarkdownEnabled'], value: false },
   ] }]);
   assert.equal(f.host().value.memoryMode, 'automatic');
   assert.deepEqual(f.host().value.memoryModel, route());
   assert.equal(f.host().value.automaticMemoryEnabled, false);
   assert.equal(f.host().value.sessionMemoryEnabled, true);
   assert.equal(f.host().value.unrelated, 'preserve');
+  assert.equal(f.host().value.sessionMemoryMarkdownEnabled, false);
   assert.equal(f.controller.getSnapshot().dirty, false);
   f.controller.dispose();
 });
@@ -300,11 +461,53 @@ test('browser mode can be disabled without a model catalog or rewriting a saved 
   f.controller.dispose();
 });
 
+test('browser Markdown sync toggles independently of mode and a failing model catalog', async () => {
+  const saved = route('unavailable', 'retired');
+  const f = fixture({ memoryMode: 'off', memoryModel: saved, value: { sessionMemoryMarkdownPath: '/tmp/entries.md' }, loadCatalog: async () => { throw new Error('catalog unavailable'); } });
+  await f.controller.refreshCatalog();
+  f.controller.selectMarkdownEnabled('false');
+  assert.equal(f.controller.getSnapshot().dirty, false);
+  f.controller.selectMarkdownEnabled(false);
+  assert.equal(f.controller.getSnapshot().invalid, false);
+  assert.equal(f.controller.getSnapshot().markdownPath, '/tmp/entries.md');
+  await f.controller.save();
+  assert.deepEqual(f.writes, [{ revision: 3, ops: [{ op: 'set', path: ['sessionMemoryMarkdownEnabled'], value: false }] }]);
+  assert.equal(f.host().value.memoryMode, 'off');
+  assert.deepEqual(f.host().value.memoryModel, saved);
+  assert.equal(f.host().value.sessionMemoryMarkdownPath, '/tmp/entries.md');
+  assert.equal(f.controller.getSnapshot().markdownEnabled, false);
+  assert.equal(f.controller.getSnapshot().dirty, false);
+  f.controller.selectMarkdownEnabled(true);
+  f.controller.discard();
+  assert.equal(f.controller.getSnapshot().markdownEnabled, false);
+  assert.equal(f.controller.getSnapshot().dirty, false);
+  f.controller.dispose();
+});
+
+test('browser Markdown-only drafts respect read-only settings and stale revisions', async () => {
+  const readonly = fixture({ writable: false });
+  readonly.controller.selectMarkdownEnabled(false);
+  await readonly.controller.save();
+  assert.equal(readonly.writes.length, 0); assert.equal(readonly.controller.getSnapshot().markdownEnabled, true);
+  readonly.controller.dispose();
+  const f = fixture();
+  f.controller.selectMarkdownEnabled(false);
+  f.update({ revision: 4, value: { memoryMode: 'review', memoryModel: null, sessionMemoryMarkdownEnabled: true } });
+  assert.equal(f.controller.getSnapshot().conflicted, true);
+  await f.controller.save(); assert.equal(f.writes.length, 0);
+  f.controller.selectMarkdownEnabled(false);
+  await f.controller.save();
+  assert.deepEqual(f.writes, [{ revision: 4, ops: [{ op: 'set', path: ['sessionMemoryMarkdownEnabled'], value: false }] }]);
+  assert.equal(f.host().value.memoryMode, 'review');
+  f.controller.dispose();
+});
+
 test('browser settings reselect after a conflict discards stale drafts of other fields', async () => {
   const f = fixture();
   await f.controller.refreshCatalog();
   f.controller.selectMode('review');
   f.controller.select(key(route()));
+  f.controller.selectMarkdownEnabled(false);
   f.update({ revision: 4, value: { memoryMode: 'off', memoryModel: null } });
   assert.equal(f.controller.getSnapshot().conflicted, true);
   await f.controller.save();
@@ -312,6 +515,8 @@ test('browser settings reselect after a conflict discards stale drafts of other 
   f.controller.select(key(route()));
   assert.equal(f.controller.getSnapshot().mode, 'off');
   assert.equal(f.controller.getSnapshot().modeDirty, false);
+  assert.equal(f.controller.getSnapshot().markdownEnabled, true);
+  assert.equal(f.controller.getSnapshot().markdownDirty, false);
   await f.controller.save();
   assert.deepEqual(f.writes, [{ revision: 4, ops: [{ op: 'set', path: ['memoryModel'], value: route() }] }]);
   f.controller.dispose();
@@ -403,6 +608,24 @@ test('browser timed-out mode saves recover by reconnecting without accepting an 
   assert.equal(clock.pending(), 0);
 });
 
+test('browser Markdown save timeout blocks another mutation until the synchronized toggle is confirmed', async () => {
+  const clock = fakeClock(); const response = deferred();
+  const f = fixture({ controllerOptions: { ...clock, saveTimeoutMs: 5 }, mutate: () => response.promise });
+  f.controller.selectMarkdownEnabled(false);
+  const pending = f.controller.save(); clock.advance(5); await pending;
+  assert.equal(f.controller.getSnapshot().uncertain, true);
+  assert.equal(f.controller.getSnapshot().savedMarkdownEnabled, true);
+  assert.equal(f.controller.getSnapshot().markdownEnabled, false);
+  f.controller.checkCurrentSnapshot(); await f.controller.save();
+  assert.equal(f.writes.length, 1);
+  f.update({ revision: 4, value: { memoryMode: null, memoryModel: null, sessionMemoryMarkdownEnabled: false } });
+  assert.equal(f.controller.getSnapshot().uncertain, false);
+  assert.equal(f.controller.getSnapshot().dirty, false);
+  assert.equal(f.controller.getSnapshot().savedMarkdownEnabled, false);
+  response.resolve(true); await Promise.resolve();
+  f.controller.dispose(); assert.equal(clock.pending(), 0);
+});
+
 test('browser controller releases pending catalog and save timers on disposal', async () => {
   const clock = fakeClock();
   const catalogReply = deferred();
@@ -447,14 +670,87 @@ test('browser model filtering disambiguates duplicate names and preserves the se
   f.controller.dispose();
 });
 
-test('browser entry registers a native plugin settings page with an accessible model menu', () => {
+test('saving only changed fields accepts unrelated updates before the acknowledgement', async () => {
+  const reply = deferred();
+  const f = fixture({ mutate: () => reply.promise });
+  try {
+    f.controller.selectMode('off');
+    const saving = f.controller.save();
+    f.update({ revision: 4, value: { ...f.host().value, memoryMode: 'off' } });
+    f.update({ revision: 5, value: { ...f.host().value, memoryModel: route('other', 'new') } });
+    reply.resolve(true); await saving;
+    const state = f.controller.getSnapshot();
+    assert.equal(state.uncertain, false);
+    assert.equal(state.failed, false);
+    assert.equal(state.dirty, false);
+    assert.deepEqual(plain(state.selected), route('other', 'new'));
+    assert.equal(f.writes.length, 1);
+  } finally { f.controller.dispose(); }
+});
+
+test('a confirmed save superseded before acknowledgement reports an external update', async () => {
+  const reply = deferred();
+  const f = fixture({ mutate: () => reply.promise });
+  try {
+    f.controller.selectMode('off');
+    const saving = f.controller.save();
+    f.update({ revision: 4, value: { ...f.host().value, memoryMode: 'off' } });
+    f.update({ revision: 5, value: { ...f.host().value, memoryMode: 'review' } });
+    reply.resolve(true); await saving;
+    const state = f.controller.getSnapshot();
+    assert.equal(state.uncertain, false);
+    assert.equal(state.conflicted, true);
+    assert.equal(state.saveIssue, 'updated');
+    await f.controller.save(); assert.equal(f.writes.length, 1);
+  } finally { f.controller.dispose(); }
+});
+
+test('explicit rejection and transport uncertainty expose different recovery states', async () => {
+  for (const [mutate, issue, uncertain] of [
+    [async () => false, 'rejected', false],
+    [async () => { throw new Error('synthetic transport'); }, 'unknown', true],
+  ]) {
+    const f = fixture({ mutate });
+    try {
+      f.controller.selectMode('off'); await f.controller.save();
+      const state = f.controller.getSnapshot();
+      assert.equal(state.saveIssue, issue); assert.equal(state.uncertain, uncertain);
+    } finally { f.controller.dispose(); }
+  }
+});
+
+test('catalog search metadata is reused and invalidated by catalog or unavailable selection changes', async () => {
+  let name = 'Alpha';
+  const f = fixture({ loadCatalog: async () => catalog([{ id: 'p', name: 'Provider', models: [{ id: 'm', name }] }]) });
+  try {
+    await f.controller.refreshCatalog();
+    const rows = f.controller.getSnapshot().candidates;
+    f.controller.setFilter('ＡＬＰＨＡ');
+    assert.equal(f.controller.getSnapshot().candidates, rows);
+    assert.equal(f.controller.getSnapshot().filteredCandidates.length, 1);
+    f.controller.selectMode('off');
+    assert.equal(f.controller.getSnapshot().candidates, rows);
+    name = 'Beta'; await f.controller.refreshCatalog();
+    assert.equal(f.controller.getSnapshot().filteredCandidates.length, 0);
+    f.controller.setFilter('beta');
+    assert.equal(f.controller.getSnapshot().filteredCandidates[0].name, 'Beta');
+    f.update({ revision: 4, value: { memoryModel: route('gone', 'missing') } });
+    f.controller.setFilter('missing');
+    assert.equal(f.controller.getSnapshot().filteredCandidates[0].available, false);
+    f.controller.resetConnection();
+    assert.equal(f.controller.getSnapshot().candidates.some(row => row.name === 'Beta'), false);
+  } finally { f.controller.dispose(); }
+});
+
+test('browser entry opens the model menu directly from the searchable input', async () => {
+  let pickerOpen = false;
   const react = {
     createElement: (type, props, ...children) => ({ type, props, children }),
     useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
-    useState: () => [false, () => {}], useId: () => 'memory-model-field', useEffect() {},
+    useState: () => [pickerOpen, value => { pickerOpen = value; }], useRef: () => ({ current: null }), useId: () => 'memory-model-field', useEffect() {},
   };
   const entry = browserEntry({ react, '@deepseek-ai/dsh-client-ui-primitives/client': { Menu: 'HostMenu', SettingsForm: 'HostSettingsForm' } });
-  const f = fixture();
+  const f = fixture({ value: { sessionMemoryMarkdownPath: '/tmp/memory/entries.md' } });
   const effects = [];
   let copy;
   let registration;
@@ -465,7 +761,7 @@ test('browser entry registers a native plugin settings page with an accessible m
     configForms: { get: ns => { assert.equal(ns, 'dsh-ltm-standalone'); return f.form; }, whileServed: (_namespaces, register) => register() },
     locale: { register(_ns, dictionaries) { copy = dictionaries.zh; return () => {}; }, bind: () => key => copy[key] },
     slots: { inject: (_slot, register) => register(), register(options, render) { registration = options; component = render; return () => {}; } },
-    remote: { $on: () => () => {}, session: { modelCatalog: async () => { queries++; return catalog(); } } },
+    remote: { $on: () => () => {}, models: { catalog: async () => { queries++; return catalog(); } } },
     on: () => () => {},
   });
   assert.equal(registration.key, '@overspread/dsh-ltm');
@@ -479,23 +775,234 @@ test('browser entry registers a native plugin settings page with an accessible m
   assert.equal(modeSelect.props.value, 'automatic');
   assert.equal(modeSelect.props.id, 'memory-model-field-mode');
   assert.deepEqual(plain(modeSelect.children.flat().filter(Boolean).map(child => child.props.value)), ['automatic', 'review', 'off']);
-  const filter = section.children.find(child => child?.type === 'input');
+  const markdownLabel = section.children.find(child => child?.type === 'label' && child.children.some(item => item?.type === 'input' && item.props.type === 'checkbox'));
+  const markdownToggle = markdownLabel.children.find(child => child?.type === 'input');
+  assert.equal(markdownToggle.props.id, 'memory-model-field-markdown');
+  assert.equal(markdownToggle.props.checked, true);
+  assert.equal(markdownLabel.props.htmlFor, markdownToggle.props.id);
+  assert.equal(markdownToggle.props['aria-describedby'], 'memory-model-field-markdown-hint');
+  markdownToggle.props.onChange({ target: { checked: false } });
+  assert.equal(component({ view: 'page' }).props.state.markdownEnabled, false);
+  assert.equal(component({ view: 'page' }).props.state.markdownDirty, true);
+  const currentMenu = () => component({ view: 'page' }).children[0].children.find(child => child?.children?.some(node => node?.type === 'HostMenu')).children.find(child => child?.type === 'HostMenu');
+  const menu = currentMenu();
+  const filter = menuInput(menu);
+  assert.equal(filter.type, 'input');
   assert.equal(filter.props.type, 'search');
-  assert.equal(filter.props.id, 'memory-model-field-filter');
+  assert.equal(filter.props.id, 'memory-model-field');
   assert.equal(filter.props.maxLength, 200);
-  const menu = section.children.find(child => child?.type === 'HostMenu');
+  assert.equal(filter.props.value, '跟随当前会话');
+  assert.equal(menu.props.autoFocus, false);
   assert.equal(menu.props.selectedId, '');
-  assert.equal(menu.props.anchor.props.id, 'memory-model-field');
-  assert.equal(menu.props.anchor.props['aria-haspopup'], 'menu');
-  assert.deepEqual(plain(menu.props.items), [{ id: '', label: '跟随当前会话' }]);
+  assert.equal(menuInput(menu).props.id, 'memory-model-field');
+  assert.equal(menuInput(menu).props['aria-haspopup'], 'menu');
+  assert.equal(menu.props.items.length, 1);
+  assert.equal(menu.props.items[0].id, '');
+  assert.equal(textOf(menu.props.items[0].label), '跟随当前会话, 已选择');
+  assert.equal(section.children.some(child => child?.type === 'button' && child.children.includes('跟随当前会话')), false);
+  const closedEscape = { key: 'Escape', preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  filter.props.onKeyDown(closedEscape);
+  assert.equal(closedEscape.prevented, true);
+  assert.equal(closedEscape.stopped, true);
+  assert.equal(currentMenu().props.open, false);
+  assert.equal(menuInput(currentMenu()).props.value, '跟随当前会话');
+  filter.props.onClick();
+  assert.equal(currentMenu().props.open, true);
+  assert.equal(menuInput(currentMenu()).props.value, '');
+  const openEscape = { key: 'Escape', preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  menuInput(currentMenu()).props.onKeyDown(openEscape);
+  assert.equal(openEscape.prevented, undefined);
+  assert.equal(openEscape.stopped, undefined);
+  currentMenu().props.onClose();
+  menuInput(currentMenu()).props.onKeyDown(closedEscape);
+  assert.equal(currentMenu().props.open, false);
+  menuInput(currentMenu()).props.onClick();
+  const compositionInput = menuInput(currentMenu());
+  assert.equal(typeof compositionInput.props.onCompositionStart, 'function');
+  compositionInput.props.onCompositionStart();
+  compositionInput.props.onCompositionEnd();
+  const closingEnter = { key: 'Enter', keyCode: 13, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  compositionInput.props.onKeyDown(closingEnter);
+  assert.equal(currentMenu().props.open, true);
+  assert.equal(closingEnter.stopped, true);
+  compositionInput.props.onKeyUp();
+  section.children.find(child => child?.type === 'button' && child.children.includes('刷新模型')).props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  menuInput(currentMenu()).props.onChange({ target: { value: 'Model A' } });
+  assert.equal(menuInput(currentMenu()).props.value, 'Model A');
+  assert.equal(component({ view: 'page' }).props.state.selected, null);
+  const clearMenu = currentMenu();
+  const clearInput = menuInput(clearMenu);
+  const clearButton = clearMenu.props.anchor.children.find(child => child?.type === 'button');
+  assert.equal(clearButton.props['aria-label'], '清空筛选');
+  const tabToClear = { key: 'Tab', preventDefault() { this.prevented = true; }, stopPropagation() {} };
+  clearInput.props.onKeyDown(tabToClear);
+  assert.equal(tabToClear.prevented, undefined);
+  assert.equal(currentMenu().props.open, true);
+  let inputFocuses = 0;
+  clearInput.props.ref.current = { focus() { inputFocuses++; } };
+  clearButton.props.onClick();
+  assert.equal(inputFocuses, 1);
+  assert.equal(currentMenu().props.open, true);
+  assert.equal(menuInput(currentMenu()).props.value, '');
+  assert.equal(component({ view: 'page' }).props.state.selected, null);
+  assert.equal(f.writes.length, 0);
+  menuInput(currentMenu()).props.onChange({ target: { value: 'not-a-model' } });
+  const emptyMenu = currentMenu();
+  assert.equal(emptyMenu.children[0].props.message, '没有匹配的模型，请调整筛选词。');
+  const emptyInput = menuInput(emptyMenu);
+  emptyInput.props.ref.current = { focus() { inputFocuses++; } };
+  const emptyClear = emptyMenu.props.anchor.children.find(child => child?.type === 'button');
+  emptyClear.props.onKeyDown({ key: 'Tab', shiftKey: true, stopPropagation() {} });
+  assert.equal(currentMenu().props.open, true);
+  emptyClear.props.onKeyDown({ key: 'Tab', stopPropagation() {} });
+  assert.equal(currentMenu().props.open, false);
+  assert.equal(inputFocuses, 2);
+  assert.equal(menuInput(currentMenu()).props.value, '跟随当前会话');
+  menuInput(currentMenu()).props.onClick();
+  menuInput(currentMenu()).props.onChange({ target: { value: 'Model A' } });
+  const enter = { key: 'Enter', preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  menuInput(currentMenu()).props.onKeyDown(enter);
+  assert.equal(enter.prevented, true);
+  assert.equal(enter.stopped, true);
+  assert.equal(currentMenu().props.open, false);
+  assert.equal(menuInput(currentMenu()).props.value, 'Model A · Provider A');
+  assert.deepEqual(plain(component({ view: 'page' }).props.state.selected), route());
+  assert.equal(textOf(currentMenu().props.items.find(item => item.id === key(route())).label), 'Model A, 提供方: Provider A, 已选择');
+  assert.equal(f.host().value.memoryModel, null);
+  assert.equal(f.writes.length, 0);
+  menuInput(currentMenu()).props.onFocus({ currentTarget: { select() {} } });
+  assert.equal(currentMenu().props.open, false);
+  menuInput(currentMenu()).props.onClick();
+  currentMenu().props.onSelect('');
+  assert.equal(menuInput(currentMenu()).props.value, '跟随当前会话');
+  assert.equal(component({ view: 'page' }).props.state.selected, null);
+  const down = { key: 'ArrowDown', preventDefault() {}, stopPropagation() {} };
+  menuInput(currentMenu()).props.onKeyDown(down);
+  assert.equal(currentMenu().props.open, true);
+  const home = { key: 'Home', preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  menuInput(currentMenu()).props.onKeyDown(home);
+  assert.equal(home.prevented, undefined);
+  assert.equal(home.stopped, true);
+  const tab = { key: 'Tab', preventDefault() { this.prevented = true; }, stopPropagation() {} };
+  menuInput(currentMenu()).props.onKeyDown(tab);
+  assert.equal(tab.prevented, undefined);
+  assert.equal(currentMenu().props.open, false);
+  menuInput(currentMenu()).props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true } });
+  assert.equal(currentMenu().props.open, false);
+  const repeat = { key: 'Enter', repeat: true, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  menuInput(currentMenu()).props.onKeyDown(repeat);
+  assert.equal(repeat.prevented, true);
+  assert.equal(repeat.stopped, true);
+  assert.equal(currentMenu().props.open, false);
+  f.update({ writable: false });
+  assert.equal(menuInput(currentMenu()).props.disabled, true);
+  menuInput(currentMenu()).props.onClick();
+  assert.equal(currentMenu().props.open, false);
+  f.update({ writable: true });
   assert.match(JSON.stringify(section), /关闭自动整理时不生效/);
   assert.match(JSON.stringify(section), /会话片段和候选记忆会发给该模型/);
   assert.match(JSON.stringify(section), /额外费用/);
   assert.match(JSON.stringify(section), /逐条确认/);
+  assert.match(JSON.stringify(section), /同步到 Markdown/);
+  assert.match(JSON.stringify(section), /后续实际保存的记忆/);
+  assert.match(JSON.stringify(section), /关闭不会删除已有文件/);
+  assert.match(JSON.stringify(section), /\/tmp\/memory\/entries.md/u);
+  f.update({ revision: 4, value: { memoryMode: null, memoryModel: null, sessionMemoryMarkdownPath: null } });
+  assert.match(JSON.stringify(component({ view: 'page' })), /未配置路径，开启后仍不会生成文件/);
   assert.match(copy.saveTimedOut, /结果尚未确认/);
   assert.match(copy.saveFailed, /未能确认保存结果/);
   assert.doesNotMatch(copy.saveFailed, /保持不变/);
+  const renderPage = () => component({ view: 'page' });
+  renderPage().props.onDiscard();
+  modeSelect.props.onChange({ target: { value: 'review' } });
+  f.form.mutate = async () => false;
+  renderPage().props.onSave();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(renderPage().props.labels.saveFailed, copy.saveRejected);
+  assert.equal(renderPage().props.state.dirty, true);
+  f.form.mutate = async () => { throw new Error('connection lost'); };
+  renderPage().props.onSave();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(renderPage().props.labels.saveFailed, copy.saveFailed);
   for (const dispose of effects.reverse()) dispose();
   f.controller.dispose();
   assert.equal(f.listeners.size, 0);
+});
+
+test('production browser entry loads models/catalog without a session namespace, recovers refresh, and saves the selected exact route', async t => {
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+    useState: () => [false, () => {}], useRef: () => ({ current: null }), useId: () => 'catalog-integration', useEffect() {},
+  };
+  const entry = browserEntry({ react, '@deepseek-ai/dsh-client-ui-primitives/client': { Menu: 'HostMenu', SettingsForm: 'HostSettingsForm' } });
+  assert.ok(entry.inject.includes('remote.models'));
+  assert.equal(entry.inject.includes('remote.session'), false);
+  const f = fixture(); const effects = [];
+  t.after(() => { for (const dispose of effects.reverse()) dispose(); f.controller.dispose(); });
+  const selected = route('configured-provider', 'configured-model');
+  let component; let requests = 0; let fail = true;
+  const remote = {
+    $on: () => () => {},
+    models: { async catalog() {
+      requests++;
+      if (fail) return { ok: false, error: { code: 'synthetic/catalog-unavailable', message: 'Synthetic failure' } };
+      return { ok: true, value: {
+        default: selected, routableProviders: [selected.provider],
+        groups: [
+          { id: selected.provider, name: 'Configured Provider', models: [{ id: selected.model, name: 'Configured Model' }] },
+          { id: 'other-provider', name: 'Other Provider', models: [{ id: 'other-model', name: 'Configured Model' }] },
+        ],
+        failures: [],
+      } };
+    } },
+  };
+  assert.equal(Object.hasOwn(remote, 'session'), false);
+  entry.apply({
+    effect(effect) { const dispose = effect(); if (typeof dispose === 'function') effects.push(dispose); },
+    configForms: { get: ns => { assert.equal(ns, 'dsh-ltm-standalone'); return f.form; }, whileServed: (_namespaces, register) => register() },
+    locale: { register: () => () => {} },
+    slots: { inject: (_slot, register) => register(), register(_options, render) { component = render; return () => {}; } },
+    remote, on: () => () => {},
+  });
+  const page = () => component({ view: 'page' });
+  const children = () => page().children[0].children;
+  const refresh = () => children().find(child => child?.type === 'button' && child.children.includes('刷新模型')).props.onClick();
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests, 0);
+  refresh(); await settle();
+  assert.equal(requests, 1); assert.equal(page().props.state.catalogStatus, 'error');
+  assert.match(JSON.stringify(page()), /暂时无法读取模型列表/u);
+
+  // Catalog availability is independent of the two saving controls.
+  children().find(child => child?.type === 'select').props.onChange({ target: { value: 'off' } });
+  const markdownLabel = children().find(child => child?.type === 'label' && child.children.some(item => item?.type === 'input' && item.props.type === 'checkbox'));
+  markdownLabel.children.find(child => child?.type === 'input').props.onChange({ target: { checked: false } });
+  assert.equal(page().props.state.invalid, false);
+  page().props.onSave(); await settle();
+  assert.deepEqual(f.writes, [{ revision: 3, ops: [
+    { op: 'set', path: ['memoryMode'], value: 'off' },
+    { op: 'set', path: ['sessionMemoryMarkdownEnabled'], value: false },
+  ] }]);
+  assert.equal(f.host().value.memoryModel, null);
+
+  fail = false; refresh(); await settle();
+  assert.equal(requests, 2); assert.equal(page().props.state.catalogStatus, 'ready');
+  const menu = children().find(child => child?.children?.some(node => node?.type === 'HostMenu')).children.find(child => child?.type === 'HostMenu');
+  assert.ok(menu.props.items.some(item => item.type === 'label' && item.text === 'Configured Provider'));
+  const model = menu.props.items.find(item => item.id === key(selected));
+  const duplicate = menu.props.items.find(item => item.id === key(route('other-provider', 'other-model')));
+  assert.equal(textOf(model.label), 'Configured Model, 提供方: Configured Provider');
+  assert.equal(textOf(duplicate.label), 'Configured Model, 提供方: Other Provider');
+  assert.notEqual(textOf(model.label), textOf(duplicate.label));
+  assert.equal(model.disabled, false);
+  menu.props.onSelect(model.id);
+  assert.deepEqual(plain(page().props.state.selected), selected);
+  page().props.onSave(); await settle();
+  assert.deepEqual(f.writes[1], { revision: 4, ops: [{ op: 'set', path: ['memoryModel'], value: selected }] });
+  assert.deepEqual(f.host().value.memoryModel, selected);
+  assert.equal(f.host().value.memoryMode, 'off');
+  assert.equal(f.host().value.sessionMemoryMarkdownEnabled, false);
+  assert.equal(page().props.state.dirty, false);
 });

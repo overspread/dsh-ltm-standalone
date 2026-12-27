@@ -168,7 +168,7 @@ test('write guards accept sequence provenance only from the actual current sessi
   const definitions=new Map(),checks=[];
   const ctx={tools:{register(d){definitions.set(d.name,d);return()=>{};}}};
   const store={get(){},save(args){return{...args,id:1,sources:args.sources??[]};}};
-  registerMemoryTools(ctx,store,d=>d,{beforeWrite:(exec,context)=>checks.push(context)});
+  registerMemoryTools(ctx,store,d=>d,{beforeWrite:(_exec,context)=>checks.push(context)});
   const sources=[
     {type:'user_message',ref:'session:active@nested@42',observedAt:'2026-12-03T01:00:00Z'},
     {type:'user_message',ref:'session:other@99'},

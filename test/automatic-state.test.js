@@ -18,7 +18,7 @@ function fixture(t) {
 
 test('read-only diagnostics do not create a sidecar or its parent directory', t => {
   const { state, path } = fixture(t);
-  assert.deepEqual(state.status(identity), { schemaVersion: 1, paused: false, pausedBy: [], pendingCount: 0, unresolvedCount: 0, projectPendingCount: 0, projectUnresolvedCount: 0, projectBlockedCount: 0, projectQueueLimit: 32, projectQueueFull: false, lastReceipt: null });
+  assert.deepEqual(state.status(identity), { schemaVersion: 1, paused: false, pausedBy: [], pendingCount: 0, unresolvedCount: 0, needsReviewCount: 0, projectPendingCount: 0, projectUnresolvedCount: 0, projectBlockedCount: 0, projectNeedsReviewCount: 0, projectQueueLimit: 32, projectQueueFull: false, lastReceipt: null, lastSavedAt: null });
   assert.deepEqual(state.list(identity), []); assert.equal(existsSync(path), false);
 });
 
@@ -81,6 +81,21 @@ test('interrupted and failed receipts survive reopening; a successful same-opera
   assert.equal(reopened.status(identity).unresolvedCount, 0);
 });
 
+test('a mirror repair interrupted after begin retains its failure code across reopening', t => {
+  const { state, path } = fixture(t); const operationKey = 'b'.repeat(64);
+  const id = state.begin({ ...operation, operationKey });
+  state.complete(id, { status: 'failed', code: 'markdown_write_failed' });
+  assert.equal(state.begin({ ...operation, reviewId: 'retry-before-interruption', operationKey }), id);
+  const reopened = new AutomaticMemoryState(path);
+  const pending = reopened.list({ ...identity, kind: 'unresolved' });
+  assert.equal(pending.length, 1); assert.equal(pending[0].status, 'started');
+  assert.equal(pending[0].code, 'markdown_write_failed');
+  assert.equal(reopened.begin({ ...operation, reviewId: 'retry-after-interruption', operationKey }), id);
+  reopened.complete(id, { status: 'already_applied' });
+  assert.equal(reopened.status(identity).unresolvedCount, 0);
+  assert.equal(reopened.list(identity)[0].code, null);
+});
+
 test('receipts reject free-form data and resolving another scope or session before beginning', t => {
   const { state } = fixture(t); const id = state.begin(operation); state.complete(id, { status: 'failed', code: 'validation_error' });
   for (const different of [{ scope: 'project-b' }, { sessionId: 'session-b' }, { throughSeq: 3 }]) assert.throws(() => state.begin({ ...operation, ...different, resolves: [id] }), /this session and scope/);
@@ -89,25 +104,55 @@ test('receipts reject free-form data and resolving another scope or session befo
   assert.equal(state.status(identity).unresolvedCount, 0); assert.equal(state.status(identity).pendingCount, 1);
 });
 
-test('pending queue is bounded, retries cannot grow it and explicit resolution works while full', t => {
+test('pending queue is bounded by blocking failures, retries cannot grow it and explicit resolution works while full', t => {
   const { state } = fixture(t); const ids = [];
-  for (let i = 0; i < 32; i++) { const id = state.begin({ ...operation, operationKey: i.toString(16).padStart(64, '0') }); state.complete(id, { status: 'held', code: 'manual_hold' }); ids.push(id); }
+  for (let i = 0; i < 32; i++) { const id = state.begin({ ...operation, operationKey: i.toString(16).padStart(64, '0') }); state.complete(id, { status: 'failed', code: 'operation_error' }); ids.push(id); }
   assert.throws(() => state.begin(operation), /queue is full/);
-  for (let i = 0; i < 10; i++) { const id = state.begin({ ...operation, operationKey: '0'.repeat(64) }); assert.equal(id, ids[0]); state.complete(id, { status: 'held', code: 'manual_hold' }); }
-  assert.equal(state.status(identity).pendingCount, 32);
+  for (let i = 0; i < 10; i++) { const id = state.begin({ ...operation, operationKey: '0'.repeat(64) }); assert.equal(id, ids[0]); state.complete(id, { status: 'failed', code: 'operation_error' }); }
+  assert.equal(state.status(identity).unresolvedCount, 32);
   const id = state.begin({ ...operation, action: 'skip', resolves: ids }); state.complete(id, { status: 'skipped', code: 'deliberate_skip', resolves: ids });
-  assert.equal(state.status(identity).pendingCount, 0);
+  assert.equal(state.status(identity).unresolvedCount, 0);
+});
+
+test('unresolved holds are terminal reminders: they never block the project queue and expire under bounded retention', t => {
+  const { state, path } = fixture(t);
+  for (let i = 0; i < 32; i++) {
+    const id = state.begin({ ...operation, operationKey: i.toString(16).padStart(64, '0') });
+    state.complete(id, { status: 'held', code: 'manual_hold' });
+  }
+  let status = state.status(identity);
+  assert.equal(status.pendingCount, 32); assert.equal(status.projectPendingCount, 32);
+  assert.equal(status.unresolvedCount, 0); assert.equal(status.projectUnresolvedCount, 0);
+  assert.equal(status.projectBlockedCount, 0); assert.equal(status.projectQueueFull, false);
+  const saved = state.begin(operation); state.complete(saved, { status: 'saved' });
+  assert.equal(state.status(identity).lastReceipt.status, 'saved');
+  for (let i = 0; i < 64; i++) { const id = state.begin(operation); state.complete(id, { status: 'saved' }); }
+  assert.equal(state.list({ scope: identity.scope, kind: 'holds', limit: 128 }).length, 31);
+  assert.equal(state.status(identity).pendingCount, 31);
+  for (let i = 0; i < 32; i++) { const id = state.begin(operation); state.complete(id, { status: 'saved' }); }
+  assert.equal(state.list({ scope: identity.scope, kind: 'holds', limit: 128 }).length, 0);
+  const db = new DatabaseSync(path, { readOnly: true });
+  try { assert.ok(db.prepare('SELECT count(*) AS n FROM receipts').get().n <= 96); } finally { db.close(); }
+});
+
+test('resolving only a held receipt does not bypass a full blocking queue', t => {
+  const { state } = fixture(t);
+  const held = state.begin({ ...operation, action: 'hold' }); state.complete(held, { status: 'held', code: 'manual_hold' });
+  for (let i = 0; i < 32; i++) { const id = state.begin({ ...operation, operationKey: i.toString(16).padStart(64, '0') }); state.complete(id, { status: 'failed', code: 'operation_error' }); }
+  assert.throws(() => state.begin({ ...operation, resolves: [held] }), /queue is full/);
 });
 
 test('project blocking counts explain a full queue owned by other sessions without exposing their receipts', t => {
   const { state, path } = fixture(t);
+  const held = state.begin({ ...operation, sessionId: 'old-held-session' });
+  state.complete(held, { status: 'held', code: 'manual_hold' });
   for (let index = 0; index < 32; index++) {
     const id = state.begin({ ...operation, sessionId: 'old-session-' + index });
-    state.complete(id, { status: index % 2 ? 'failed' : 'held', code: index % 2 ? 'operation_error' : 'manual_hold' });
+    state.complete(id, { status: 'failed', code: 'operation_error' });
   }
   const before = readFileSync(path), result = state.status({ ...identity, sessionId: 'new-session' });
   assert.equal(result.pendingCount, 0); assert.equal(result.unresolvedCount, 0); assert.equal(result.lastReceipt, null);
-  assert.equal(result.projectPendingCount, 16); assert.equal(result.projectUnresolvedCount, 16);
+  assert.equal(result.projectPendingCount, 1); assert.equal(result.projectUnresolvedCount, 32);
   assert.equal(result.projectBlockedCount, 32); assert.equal(result.projectQueueLimit, 32); assert.equal(result.projectQueueFull, true);
   assert.equal(state.list({ ...identity, sessionId: 'new-session' }).length, 0);
   assert.equal(state.status({ scope: 'another-project' }).projectBlockedCount, 0);
@@ -118,7 +163,7 @@ test('explicit administrator resolution frees a cross-session full queue and pre
   const { state } = fixture(t), ids = [];
   for (let index = 0; index < 32; index++) {
     const id = state.begin({ ...operation, sessionId: 'old-session-' + index });
-    state.complete(id, { status: 'held', code: 'manual_hold' }); ids.push(id);
+    state.complete(id, { status: 'failed', code: 'operation_error' }); ids.push(id);
   }
   const current = { ...operation, sessionId: 'new-session' };
   assert.throws(() => state.begin(current), /queue is full/u);
@@ -130,13 +175,14 @@ test('explicit administrator resolution frees a cross-session full queue and pre
   assert.deepEqual(result.receipt.sourceSeqs, []); assert.deepEqual(result.receipt.sourceHashes, []);
   for (let index = 0; index < 2; index++) {
     const [old] = state.list({ scope: identity.scope, sessionId: 'old-session-' + index });
-    assert.equal(old.status, 'held'); assert.equal(old.resolvedBy, result.receipt.id);
+    assert.equal(old.status, 'failed'); assert.equal(old.resolvedBy, result.receipt.id);
   }
   assert.equal(state.status(identity).projectBlockedCount, 30);
   const fresh = state.begin(current); state.complete(fresh, { status: 'saved' });
   assert.equal(state.status({ ...identity, sessionId: 'new-session' }).lastReceipt.status, 'saved');
   assert.equal(state.status(identity).projectBlockedCount, 30);
-  assert.equal(state.list({ scope: identity.scope, kind: 'holds', limit: 128 }).length, 30);
+  assert.equal(state.list({ scope: identity.scope, kind: 'unresolved', limit: 128 }).length, 30);
+  assert.equal(state.list({ scope: identity.scope, kind: 'holds', limit: 128 }).length, 0);
 });
 
 test('administrator resolution rejects absent state, malformed, wrong-scope or already resolved IDs atomically', t => {
@@ -200,4 +246,69 @@ test('batch filtering keeps missing-state and empty-input behavior without creat
   const {state,path}=fixture(t);const events=[{seq:1},{seq:2,at:'invalid'}];
   assert.deepEqual(state.filterSources(identity,events),events);assert.equal(existsSync(path),false);
   assert.deepEqual(state.filterSources(null,[]),[]);assert.equal(existsSync(path),false);
+});
+
+test('a full re-review backlog retains an admitted failure without expanding the backlog', t => {
+  const { state } = fixture(t);
+  for (let n = 0; n < 96; n++) {
+    const id = 'rejected-' + n;
+    const operationKey = n.toString(16).padStart(64, '0');
+    assert.equal(state.recordRejected({ ...operation, id, operationKey, sourceSeqs: [4], code: 'validation_error' }), id);
+  }
+  const id = state.begin(operation);
+  assert.equal(state.complete(id, { status: 'needs_review', code: 'validation_error' }).status, 'failed');
+  assert.equal(state.status(identity).needsReviewCount, 96);
+  assert.equal(state.status(identity).projectBlockedCount, 1);
+  assert.throws(() => state.begin({ ...operation, action: 'finish' }), { code: 'AUTOMATIC_MEMORY_REVIEW_INCOMPLETE' });
+  assert.equal(state.status({ ...identity, sessionId: 'other' }).needsReviewCount, 0);
+  assert.doesNotThrow(() => state.begin({ ...operation, sessionId: 'other', action: 'finish' }));
+});
+
+test('a completed or already resolved receipt keeps its original diagnostic timestamp and link', t => {
+  const f = fixture(t);
+  const saved = f.state.begin(operation);
+  f.state.complete(saved, { status: 'saved' });
+  const savedAt = f.at();
+  f.advance(1000);
+  const failed = f.state.begin(operation);
+  f.state.complete(failed, { status: 'failed' });
+  const resolve = () => {
+    const id = f.state.begin({ ...operation, action: 'skip', resolves: [saved, failed] });
+    f.state.complete(id, { status: 'skipped', resolves: [saved, failed] });
+    return id;
+  };
+  const firstResolution = resolve();
+  f.advance(1000); resolve();
+  assert.equal(f.state.status(identity).lastSavedAt, savedAt);
+  const rows = f.state.list(identity);
+  assert.equal(rows.find(row => row.id === failed).resolvedBy, firstResolution);
+  assert.equal(rows.find(row => row.id === saved).resolvedBy, null);
+});
+
+test('write guards read only pause controls, including when both levels are paused', t => {
+  const { state, path } = fixture(t);
+  state.assertWritable(identity);
+  assert.equal(existsSync(path), false);
+  state.begin(operation);
+  for (const level of ['session', 'project']) state.setPaused({ ...identity, level, paused: true });
+  const prepare = DatabaseSync.prototype.prepare;
+  DatabaseSync.prototype.prepare = function(sql, ...args) {
+    assert.doesNotMatch(sql, /\breceipts\b/i);
+    return prepare.call(this, sql, ...args);
+  };
+  try {
+    assert.throws(() => state.assertWritable(identity), { code: 'AUTOMATIC_MEMORY_PAUSED', pausedBy: ['project', 'session'] });
+    state.assertWritable({ scope: 'elsewhere', sessionId: 'other' });
+  } finally { DatabaseSync.prototype.prepare = prepare; }
+});
+
+test('a valid blocking receipt cannot hide an invalid resolution later in the list', t => {
+  const { state } = fixture(t);
+  const blocked = state.begin(operation);
+  const foreign = state.begin({ ...operation, sessionId: 'other' });
+  const resolves = [blocked, foreign];
+  assert.throws(() => state.begin({ ...operation, resolves }), /must belong/);
+  const skip = state.begin({ ...operation, action: 'skip' });
+  assert.throws(() => state.complete(skip, { status: 'skipped', resolves }), /must belong/);
+  assert.equal(state.status(identity).unresolvedCount, 2);
 });

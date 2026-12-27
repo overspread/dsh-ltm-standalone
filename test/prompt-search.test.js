@@ -32,7 +32,7 @@ test('reranks exact CJK and phrase matches with the hybrid search score', t => {
 });
 
 test('enforces a local tokenizer budget and applies escape sequences', t => {
-  const { dir, store } = fixture(t, { promptTokenizer: value => Array.from(value).length });
+  const { store } = fixture(t, { promptTokenizer: value => Array.from(value).length });
   const large=store.save({ title: '受限提示', content: 'SECRET ' + '长'.repeat(500),tier:'core' });
   const small=store.save({ title:'短约束',content:'SECRET 必须保留条件与例外。',tier:'core' });
   const result = store.promptResult({ itemLimit: 1, charLimit: 2000, tokenLimit: 320, escapeSequences: ['SECRET'] });
@@ -75,4 +75,31 @@ test('inactive entries are absent by default and explicit historical filters exp
   assert.equal(store.list().length,0);assert.equal(store.listPage().records.length,0);assert.equal(store.promptText(),'');
   assert.equal(store.list({lifecycle:'retired'})[0].id,retired.id);assert.equal(store.search('retired',8,undefined,{lifecycle:'retired'})[0].id,retired.id);
   assert.equal(store.listPage({includeInactive:true}).records.length,2);assert.equal(store.get(superseded.id).lifecycle,'superseded');
+});
+
+test('prompt text skips oversized notes, stops at the item limit and agrees with full diagnostics', t => {
+  const { store } = fixture(t);
+  const at = '2026-01-01T00:00:00.000Z';
+  const expired = store.save({ content: 'expired entry', tier: 'core', validUntil: at });
+  const last = store.save({ content: 'last entry', tier: 'core' });
+  const first = store.save({ content: '中文 🚀', tier: 'core', validFrom: at });
+  const large = store.save({ content: '字'.repeat(900), tier: 'core', pinned: true });
+  const options = { itemLimit: 1, charLimit: 500, at: Date.parse(at) };
+  const result = store.promptResult(options);
+  assert.deepEqual(result.includedIds, [first.id]);
+  assert.deepEqual(result.omittedIds, [large.id, last.id]);
+  assert.equal(result.tokens, result.text.length);
+  assert.equal(result.characters, Array.from(result.text).length);
+  assert.equal(store.promptText(options), result.text);
+  assert.equal(store.promptText({ ...options, tokenLimit: result.tokens - 1 }), store.promptResult({ ...options, tokenLimit: result.tokens - 1 }).text);
+  assert.doesNotThrow(() => store.forget(expired.id, 1));
+});
+
+test('prompt iteration releases the database on tokenizer failure and avoids unused token counts', t => {
+  const { store } = fixture(t, { promptTokenizer() { throw new Error('tokenizer unavailable'); } });
+  store.save({ content: 'first core fact', tier: 'core' });
+  assert.throws(() => store.promptText({ tokenLimit: 500 }), /tokenizer unavailable/);
+  assert.doesNotThrow(() => store.save({ content: 'second core fact', tier: 'core' }));
+  assert.match(store.promptText({ itemLimit: 1 }), /second core fact/);
+  assert.throws(() => store.promptResult(), /tokenizer unavailable/);
 });
