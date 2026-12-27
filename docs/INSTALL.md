@@ -3,7 +3,7 @@
 ## 环境要求
 
 - Node.js 24 或更高版本，使用内置 `node:sqlite`。
-- 支持工具注册和 `sessionProjections` 的 DeepSeek Harness。当前包声明兼容 `^0.2.3-alpha.2`；alpha 版本接口可能变化，升级后请重新检查插件状态。
+- 支持工具注册和 `sessionProjections` 的 DeepSeek Harness。当前包要求 `0.4.0-alpha.2`。开发依赖中的 0.2.3 系列 SDK 用于兼容性测试。升级宿主后请重新检查插件状态。
 - 本地可写的数据目录。Git 用于下载源码和识别 Git 项目；非 Git 目录也能使用。
 
 插件默认使用 DSH 当前会话的模型，也可选择 DSH 已配置的模型辅助整理，不需要额外的模型密钥、向量数据库或后台服务。

@@ -42,6 +42,7 @@ function fakeRunner(manifest, { failAt, tamperAt, extraFile, npmCli = '/syntheti
 }
 
 test('release arguments validate SDK, output and duplicate options before running checks', () => {
+  assert.equal(parseReleaseArguments(['--sdk', '0.4.0-alpha.2']).sdk, '0.4.0-alpha.2');
   assert.deepEqual(parseReleaseArguments([]), { sdk: '0.2.3-alpha.2', keepTemp: false, outputDirectory: undefined });
   assert.deepEqual(parseReleaseArguments(['--sdk', '0.2.3-alpha.3', '--out-dir', 'new output', '--keep-temp']), { sdk: '0.2.3-alpha.3', keepTemp: true, outputDirectory: resolve('new output') });
   for (const args of [['--sdk'], ['--out-dir'], ['--sdk', 'unsupported'], ['--out-dir', '--keep-temp'], ['--sdk', '0.2.3-alpha.2', '--sdk', '0.2.3-alpha.3'], ['--keep-temp', '--keep-temp'], ['--unknown']]) assert.throws(() => parseReleaseArguments(args), /Usage:/);

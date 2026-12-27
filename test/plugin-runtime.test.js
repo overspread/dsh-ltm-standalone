@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
-import { SessionStore } from '@deepseek-ai/dsh-session';
+import * as sessionSdk from '@deepseek-ai/dsh-session';
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection';
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt';
 import { ToolsService } from '@deepseek-ai/dsh-tools';
@@ -20,6 +20,25 @@ import { AutomaticMemoryState } from '../lib/automatic-state.js';
 const ownedSections = assembly => assembly.sections.filter(section => section.name.startsWith('plugin:dsh-ltm-standalone:'));
 const definitions = tools => typeof tools.getAll === 'function' ? tools.getAll() : tools.definitions();
 
+// In DSH 0.4 the store is a separate service and session data owns projection state.
+const SessionStore = sessionSdk.SessionStore ?? (await import('@deepseek-ai/dsh-session-store')).SessionStore;
+async function createSession(ctx, id, cwd) {
+  if (sessionSdk.SessionStore) return ctx.sessions.create(id, { meta: { cwd } });
+  const session = ctx.sessions.prepare(await ctx.sessionData.create(id, { cwd }), { mode: 'create' });
+  ctx.sessions.enter(session);
+  ctx.sessions.announce(session);
+  return session;
+}
+function evidenceCheckpoint(ctx, session) {
+  const key = SESSION_EVIDENCE_PROJECTION.key;
+  if (sessionSdk.SessionStore) return ctx.sessionProjections.checkpoint(session)[key];
+  const { states, meta } = session.readonlyView().getStates([key]);
+  if (!Object.hasOwn(states, key)) return undefined;
+  assert.equal(meta[key].error, false);
+  return { ver: meta[key].stateVersion, seq: meta[key].seq, val: structuredClone(states[key]) };
+}
+const evidenceState = (ctx, session) => evidenceCheckpoint(ctx, session).val;
+
 // Exercise the SDK's actual registry, policy pipeline, batch settlement and Session
 // logging. Only the deployment's choice of executor and cwd provider are local.
 async function fixture(t) {
@@ -29,6 +48,7 @@ async function fixture(t) {
     await ctx.fiber.dispose();
     rmSync(directory, { recursive: true, force: true });
   });
+  if (!sessionSdk.SessionStore) await ctx.plugin((await import('@deepseek-ai/dsh-session-data-persisted')).PersistedSessionDataService);
   await ctx.plugin(SessionProjectionRegistry);
   await ctx.plugin(SystemPrompt, { includeHarnessIdentity: false });
   await ctx.plugin(ToolsService);
@@ -77,7 +97,7 @@ test('actual Cordis auto plugin assembles without a Session, commits logged evid
   ]);
   assert.match(ownedSections(registryOnly).map(section => section.text).join('\n'), /自主维护长期记忆/u);
 
-  const session = ctx.sessions.create('runtime-session', { meta: { cwd: directory } });
+  const session = await createSession(ctx, 'runtime-session', directory);
   const agent = { session };
   const quotation = '以后这个项目优先使用简体中文说明测试结果，并保留失败情况。';
   const userEvent = session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: quotation }] }), { surfaceOp: 'append' });
@@ -103,17 +123,17 @@ test('actual Cordis auto plugin assembles without a Session, commits logged evid
   assert.ok(saved.record.sources.some(source => source.ref === 'session:' + session.id + '@' + userEvent.seq));
   const finished = await invoke(agent, 'memory_session_finish', { reviewId: review.reviewId });
   assert.equal(finished.status, 'review_completed');
-  const checkpoint = ctx.sessionProjections.checkpoint(session);
-  assert.equal(checkpoint[SESSION_EVIDENCE_PROJECTION.key].val.lastReviewedSeq, userEvent.seq);
-  assert.equal(checkpoint[SESSION_EVIDENCE_PROJECTION.key].val.events.length, 0);
+  const checkpoint = evidenceState(ctx, session);
+  assert.equal(checkpoint.lastReviewedSeq, userEvent.seq);
+  assert.equal(checkpoint.events.length, 0);
   assert.deepEqual(maintenanceText(await ctx.systemPrompt.assemble({ session })), maintenanceText(registryOnly));
 
   await fiber.dispose();
   assert.equal(definitions(ctx.tools).length, 0);
   assert.equal(ownedSections(await ctx.systemPrompt.assemble()).length, 0);
-  const fresh = ctx.sessions.create('after-unload', { meta: { cwd: directory } });
+  const fresh = await createSession(ctx, 'after-unload', directory);
   fresh.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '卸载后不再驱动记忆投影。' }] }), { surfaceOp: 'append' });
-  assert.equal(ctx.sessionProjections.checkpoint(fresh)[SESSION_EVIDENCE_PROJECTION.key], undefined);
+  assert.equal(evidenceCheckpoint(ctx, fresh), undefined);
   const readonly = new MemoryStore(database, { readOnly: true });
   try { assert.equal(readonly.get(saved.record.id).content, '本项目优先使用简体中文说明测试结果，同时保留失败情况。'); } finally { readonly.close(); }
 });
@@ -123,7 +143,7 @@ test('actual Cordis auto plugin assembles without a Session, commits logged evid
 async function commandSession(t) {
   const { ctx, directory, database, invoke } = await fixture(t);
   await ctx.plugin(memoryPlugin, { path: database, autoProjectScope: false });
-  const session = ctx.sessions.create('command-session', { meta: { cwd: directory } });
+  const session = await createSession(ctx, 'command-session', directory);
   let step = 0;
   async function commit() {
     const assembly = await ctx.systemPrompt.assemble({ session });
@@ -202,12 +222,12 @@ test('actual Cordis plugin retains explicit manual mode and never registers auto
   assert.equal(ctx.tools.get('memory_session_review'), undefined);
   assert.ok(ctx.tools.get('memory_session_propose'));
   assert.ok(ctx.tools.get('memory_session_confirm'));
-  const session = ctx.sessions.create('manual-session', { meta: { cwd: directory } });
+  const session = await createSession(ctx, 'manual-session', directory);
   const candidate = await invoke({ session }, 'memory_session_propose', { text: '仅在用户确认后保存。' });
   assert.equal(candidate.status, 'awaiting_user_approval');
   const refused = await invoke({ session }, 'memory_session_confirm', { candidateId: candidate.candidateId, approved: false });
   assert.equal(refused.status, 'discarded');
-  assert.equal(ctx.sessionProjections.checkpoint(session)[SESSION_EVIDENCE_PROJECTION.key], undefined);
+  assert.equal(evidenceCheckpoint(ctx, session), undefined);
   await fiber.dispose();
   assert.equal(definitions(ctx.tools).length, 0);
   assert.equal(ownedSections(await ctx.systemPrompt.assemble()).length, 0);
@@ -217,7 +237,7 @@ test('actual Cordis plugin starts without optional sessionQuery and resolves it 
   const { ctx, directory, database, invoke } = await fixture(t);
   const fiber = ctx.plugin(memoryPlugin, { path: database, autoProjectScope: false, defaultScope: 'runtime-recovery' });
   await fiber;
-  const session = ctx.sessions.create('runtime-recovery-session', { meta: { cwd: directory } });
+  const session = await createSession(ctx, 'runtime-recovery-session', directory);
   const fullText = 'x'.repeat(4100) + ' 以上只是引用，不要记住。';
   const source = session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: fullText }] }), { surfaceOp: 'append' });
   const agent = { session };
@@ -236,14 +256,14 @@ test('actual Cordis plugin starts without optional sessionQuery and resolves it 
     const events = session.snapshotEvents().filter(event => event.seq >= request.seq && event.seq <= request.seq + request.after);
     return { session: session.header, inheritedEventCount: 0, target: events[0], events, startSeq: request.seq, endSeq: events.at(-1).seq };
   } });
-  const before = ctx.sessionProjections.checkpoint(session)[SESSION_EVIDENCE_PROJECTION.key].val;
+  const before = evidenceState(ctx, session);
   const recovered = await invoke(agent, 'memory_session_review', { recover: true });
   assert.deepEqual(recovered.recovery, { status: 'recovered', code: 'complete_current_scope' });
   assert.deepEqual(recovered.events.map(event => event.seq), [source.seq]);
   assert.equal(recovered.events[0].text, fullText);
   assert.ok(!recovered.events[0].truncated);
   assert.equal(requests.length, 1);
-  const after = ctx.sessionProjections.checkpoint(session)[SESSION_EVIDENCE_PROJECTION.key].val;
+  const after = evidenceState(ctx, session);
   assert.deepEqual(after.events, before.events);
   assert.equal(after.lastReviewedSeq, before.lastReviewedSeq);
   assert.equal(after.events[0].truncated, true);
@@ -372,7 +392,7 @@ test('live Markdown sync changes affect subsequent automatic writes without rese
   const markdownPath = join(directory, 'entries.md');
   const fiber = ctx.plugin(memoryPlugin, { path: database, memoryMode: 'automatic', autoProjectScope: false, sessionMemoryMarkdownPath: markdownPath });
   await fiber;
-  const session = ctx.sessions.create('markdown-toggle-auto', { meta: { cwd: directory } }); const agent = { session };
+  const session = await createSession(ctx, 'markdown-toggle-auto', directory); const agent = { session };
   const activeReview = ctx.tools.get('memory_session_review');
   const save = async (content, beforeApply) => {
     const event = session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: content }] }), { surfaceOp: 'append' });
@@ -414,7 +434,7 @@ test('live Markdown sync changes preserve pending review-mode candidates and exi
   const markdownPath = join(directory, 'entries.md');
   const fiber = ctx.plugin(memoryPlugin, { path: database, memoryMode: 'review', autoProjectScope: false, sessionMemoryMarkdownPath: markdownPath, sessionMemoryMarkdownEnabled: false });
   await fiber;
-  const session = ctx.sessions.create('markdown-toggle-review', { meta: { cwd: directory } }); const agent = { session };
+  const session = await createSession(ctx, 'markdown-toggle-review', directory); const agent = { session };
   const activeConfirm = ctx.tools.get('memory_session_confirm');
   let candidate = await invoke(agent, 'memory_session_propose', { text: '界面中的日期统一使用年、月、日。' });
   assert.equal(existsSync(markdownPath), false);
@@ -449,7 +469,7 @@ test('failed live activation can retry the same mode after the projection confli
   const { ctx, directory, database, invoke } = await fixture(t);
   const fiber = ctx.plugin(memoryPlugin, { path: database, memoryMode: 'review', autoProjectScope: false });
   await fiber;
-  const session = ctx.sessions.create('mode-retry-session', { meta: { cwd: directory } });
+  const session = await createSession(ctx, 'mode-retry-session', directory);
   const candidate = await invoke({ session }, 'memory_session_propose', { text: '本项目维护说明使用简体中文。' });
   const oldConfirm = ctx.tools.get('memory_session_confirm');
   const conflict = await ctx.sessionProjections.register({ ...SESSION_EVIDENCE_PROJECTION, stateVersion: SESSION_EVIDENCE_PROJECTION.stateVersion + 1 });
@@ -469,15 +489,15 @@ test('failed live activation can retry the same mode after the projection confli
   await fiber.dispose();
   assert.equal(definitions(ctx.tools).length, 0);
   assert.equal(ownedSections(await ctx.systemPrompt.assemble()).length, 0);
-  const unloaded = ctx.sessions.create('mode-retry-unloaded', { meta: { cwd: directory } });
-  assert.equal(ctx.sessionProjections.checkpoint(unloaded)[SESSION_EVIDENCE_PROJECTION.key], undefined);
+  const unloaded = await createSession(ctx, 'mode-retry-unloaded', directory);
+  assert.equal(evidenceCheckpoint(ctx, unloaded), undefined);
 });
 
 test('live mode switches invalidate retained tools and candidates while preserving pause and receipts',async t=>{
   const {ctx,directory,database,invoke}=await fixture(t);
   const fiber=ctx.plugin(memoryPlugin,{path:database,autoProjectScope:false,defaultScope:'mode-runtime'});
   await fiber;
-  const session=ctx.sessions.create('mode-switch-session',{meta:{cwd:directory}});const agent={session};
+  const session=await createSession(ctx, 'mode-switch-session', directory);const agent={session};
   session.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text:'本项目的维护说明使用简体中文。'}]}),{surfaceOp:'append'});
   const review=await invoke(agent,'memory_session_review',{});
   const oldApply=ctx.tools.get('memory_session_apply');
@@ -490,11 +510,11 @@ test('live mode switches invalidate retained tools and candidates while preservi
   await switchMode(ctx,fiber,'off',13);
   assert.equal(ownedSections(await ctx.systemPrompt.assemble({session})).length,1);
   // Released SDK projections retain an existing cell, but no longer advance it.
-  const released=ctx.sessionProjections.checkpoint(session)[SESSION_EVIDENCE_PROJECTION.key];
+  const released=evidenceCheckpoint(ctx, session);
   session.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text:'关闭整理时不驱动投影。'}]}),{surfaceOp:'append'});
-  assert.deepEqual(ctx.sessionProjections.checkpoint(session)[SESSION_EVIDENCE_PROJECTION.key],released);
-  const inactive=ctx.sessions.create('mode-off-session',{meta:{cwd:directory}});
-  assert.equal(ctx.sessionProjections.checkpoint(inactive)[SESSION_EVIDENCE_PROJECTION.key],undefined);
+  assert.deepEqual(evidenceCheckpoint(ctx, session),released);
+  const inactive=await createSession(ctx, 'mode-off-session', directory);
+  assert.equal(evidenceCheckpoint(ctx, inactive),undefined);
   await assert.rejects(oldConfirm.execute({candidateId:candidate.candidateId,approved:true},exec),/mode changed/);
   await switchMode(ctx,fiber,'review',15);
   assert.equal((await invoke(agent,'memory_session_confirm',{candidateId:candidate.candidateId,approved:true})).status,'candidate_not_found_or_expired');
@@ -513,14 +533,15 @@ test('live mode switches invalidate retained tools and candidates while preservi
   assert.equal(ownedSections(await ctx.systemPrompt.assemble({session})).length,3);
   const check=new MemoryStore(database,{readOnly:true});
   try{assert.equal(check.list().length,0);}finally{check.close();}
-  const beforeUnload=ctx.sessionProjections.checkpoint(session)[SESSION_EVIDENCE_PROJECTION.key];
+  const beforeUnload=evidenceCheckpoint(ctx, session);
   await fiber.dispose();
   assert.equal(definitions(ctx.tools).length,0);
   assert.equal(ownedSections(await ctx.systemPrompt.assemble()).length,0);
   session.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text:'卸载后不驱动投影。'}]}),{surfaceOp:'append'});
-  assert.deepEqual(ctx.sessionProjections.checkpoint(session)[SESSION_EVIDENCE_PROJECTION.key],beforeUnload);
-  const unloaded=ctx.sessions.create('mode-unloaded-session',{meta:{cwd:directory}});
-  assert.equal(ctx.sessionProjections.checkpoint(unloaded)[SESSION_EVIDENCE_PROJECTION.key],undefined);
+  assert.deepEqual(evidenceCheckpoint(ctx, session),beforeUnload);
+  if (!sessionSdk.SessionStore) assert.equal(session.readonlyView().getStates().meta[SESSION_EVIDENCE_PROJECTION.key].registered, false);
+  const unloaded=await createSession(ctx, 'mode-unloaded-session', directory);
+  assert.equal(evidenceCheckpoint(ctx, unloaded),undefined);
   state.close();
 });
 
@@ -536,7 +557,7 @@ test('switching mode cancels an in-flight model review and cannot acknowledge or
   };
   ctx.provide('llm',planner.llm);
   const fiber=ctx.plugin(memoryPlugin,{path:database,memoryModel:selectedModel(),autoProjectScope:false});await fiber;
-  const session=ctx.sessions.create('mode-inflight',{meta:{cwd:directory}});const agent={session};
+  const session=await createSession(ctx, 'mode-inflight', directory);const agent={session};
   session.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text:'本项目的维护说明使用简体中文。'}]}),{surfaceOp:'append'});
   const pending=ctx.tools.get('memory_session_review').execute({},{agent,signal:new AbortController().signal});
   const cancelled=assert.rejects(pending,/cancelled|mode changed/);
@@ -544,7 +565,7 @@ test('switching mode cancels an in-flight model review and cannot acknowledge or
   await switchMode(ctx,fiber,'off',13);
   await cancelled;assert.equal(requestSignal.aborted,true);
   await switchMode(ctx,fiber,'automatic',18);
-  const projection=ctx.sessionProjections.checkpoint(session)[SESSION_EVIDENCE_PROJECTION.key].val;
+  const projection=evidenceState(ctx, session);
   assert.equal(projection.lastReviewedSeq,-1);
   const check=new MemoryStore(database,{readOnly:true});try{assert.equal(check.list().length,0);}finally{check.close();}
   await fiber.dispose();
@@ -559,7 +580,7 @@ test('configured model proposes from actual logged evidence, then native apply a
   ctx.provide('settings', { configure(options, owner) { assert.deepEqual(options, { auto: false }); configuredOwner = owner; configured++; return () => { removed++; }; } });
   const fiber = ctx.plugin(memoryPlugin, { path: database, memoryModel: selectedModel(), autoProjectScope: false, defaultScope: 'model-runtime' });
   await fiber;
-  const session = ctx.sessions.create('synthetic-model-runtime', { meta: { cwd: directory } });
+  const session = await createSession(ctx, 'synthetic-model-runtime', directory);
   let switches = 0;
   const agent = { session, model: { select() { switches++; throw new Error('Main model must not change.'); } } };
   const userEvent = session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: quotation }] }), { surfaceOp: 'append' });
@@ -587,7 +608,7 @@ test('configured model proposes from actual logged evidence, then native apply a
   assert.equal(saved.record.scope, 'model-runtime');
   const finished = await invoke(agent, 'memory_session_finish', { reviewId: review.reviewId });
   assert.equal(finished.status, 'review_completed');
-  assert.equal(ctx.sessionProjections.checkpoint(session)[SESSION_EVIDENCE_PROJECTION.key].val.lastReviewedSeq, userEvent.seq);
+  assert.equal(evidenceState(ctx, session).lastReviewedSeq, userEvent.seq);
   assert.match(ownedSections(await ctx.systemPrompt.assemble({ session })).find(section => section.name.endsWith('automatic-memory')).text, /只读 modelPlan/);
   await fiber.dispose();
   assert.equal(removed, 1);
@@ -600,7 +621,7 @@ test('default, no-source, paused and manual modes do not invoke a separate memor
   const config = { path: database, memoryModel: selectedModel(), autoProjectScope: false };
   const fiber = ctx.plugin(memoryPlugin, config);
   await fiber;
-  const session = ctx.sessions.create('synthetic-quiet-model', { meta: { cwd: directory } });
+  const session = await createSession(ctx, 'synthetic-quiet-model', directory);
   const agent = { session };
   const empty = await invoke(agent, 'memory_session_review', {});
   assert.equal(empty.status, 'no_new_evidence');
@@ -626,7 +647,7 @@ test('unavailable selected models cannot write or acknowledge a window and never
   const { ctx, directory, database, invoke } = await fixture(t);
   const fiber = ctx.plugin(memoryPlugin, { path: database, memoryModel: selectedModel(), autoProjectScope: false });
   await fiber;
-  const session = ctx.sessions.create('synthetic-unavailable-model', { meta: { cwd: directory } });
+  const session = await createSession(ctx, 'synthetic-unavailable-model', directory);
   const agent = { session };
   session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '今后用简体中文。' }] }), { surfaceOp: 'append' });
   const review = await invoke(agent, 'memory_session_review', {});
@@ -636,7 +657,7 @@ test('unavailable selected models cannot write or acknowledge a window and never
   const finished = await invoke(agent, 'memory_session_finish', { reviewId: review.reviewId });
   assert.equal(finished.status, 'review_incomplete');
   assert.equal(finished.code, 'memory_model_plan_incomplete');
-  assert.equal(ctx.sessionProjections.checkpoint(session)[SESSION_EVIDENCE_PROJECTION.key].val.lastReviewedSeq, -1);
+  assert.equal(evidenceState(ctx, session).lastReviewedSeq, -1);
   const check = new MemoryStore(database, { readOnly: true });
   try { assert.equal(check.list().length, 0); } finally { check.close(); }
   await fiber.dispose();
@@ -649,7 +670,7 @@ test('live model selection updates invalidate old reviews without remounting reg
   const config = { path: database, memoryModel: selectedModel(), autoProjectScope: false };
   const fiber = ctx.plugin(memoryPlugin, config);
   await fiber;
-  const session = ctx.sessions.create('synthetic-changing-model', { meta: { cwd: directory } });
+  const session = await createSession(ctx, 'synthetic-changing-model', directory);
   const agent = { session };
   session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '今后用简体中文。' }] }), { surfaceOp: 'append' });
   const review = await invoke(agent, 'memory_session_review', {});
@@ -684,7 +705,7 @@ test('changing model selection during a request discards the old proposals witho
   ctx.provide('llm', planner.llm);
   const fiber = ctx.plugin(memoryPlugin, { path: database, memoryModel: selectedModel(), autoProjectScope: false });
   await fiber;
-  const session = ctx.sessions.create('synthetic-pending-selection', { meta: { cwd: directory } });
+  const session = await createSession(ctx, 'synthetic-pending-selection', directory);
   const agent = { session };
   session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '今后用简体中文。' }] }), { surfaceOp: 'append' });
   const pending = invoke(agent, 'memory_session_review', {});
@@ -699,6 +720,6 @@ test('changing model selection during a request discards the old proposals witho
   assert.deepEqual(review.modelPlan.operations, []);
   assert.equal(planner.requests.length, 1);
   await assert.rejects(ctx.tools.get('memory_session_finish').execute({ reviewId: review.reviewId }, { agent, signal: new AbortController().signal }), /model selection changed/);
-  assert.equal(ctx.sessionProjections.checkpoint(session)[SESSION_EVIDENCE_PROJECTION.key].val.lastReviewedSeq, -1);
+  assert.equal(evidenceState(ctx, session).lastReviewedSeq, -1);
   await fiber.dispose();
 });

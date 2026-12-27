@@ -7,7 +7,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../lib/is-main.js';
 
-const usage = 'Usage: npm run verify:release -- [--sdk 0.2.3-alpha.2|0.2.3-alpha.3] [--out-dir <new-directory>] [--keep-temp]';
+const supportedSdks = ['0.2.3-alpha.2', '0.2.3-alpha.3', '0.4.0-alpha.2'];
+const usage = 'Usage: npm run verify:release -- [--sdk ' + supportedSdks.join('|') + '] [--out-dir <new-directory>] [--keep-temp]';
 const rootDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -24,7 +25,7 @@ export function parseReleaseArguments(args, cwd = process.cwd()) {
     if (option === '--sdk') options.sdk = value;
     else options.outputDirectory = resolve(cwd, value);
   }
-  if (!['0.2.3-alpha.2', '0.2.3-alpha.3'].includes(options.sdk)) throw new Error(usage);
+  if (!supportedSdks.includes(options.sdk)) throw new Error(usage);
   return options;
 }
 
@@ -94,9 +95,18 @@ export function verifyRelease({ root = rootDirectory, args = process.argv.slice(
       assert.equal(lstatSync(source).isSymbolicLink(), false, 'Release input must not be a symlink: ' + name);
       cpSync(source, join(checkout, name), { recursive: true, dereference: false });
     }
-    if (options.sdk === '0.2.3-alpha.3') {
+    if (options.sdk !== '0.2.3-alpha.2') {
       for (const name of Object.keys(manifest.devDependencies)) if (name.startsWith('@deepseek-ai/dsh-')) manifest.devDependencies[name] = options.sdk;
       manifest.devDependencies['@deepseek-ai/dsh-tool-registry-native'] = options.sdk;
+      if (options.sdk === '0.4.0-alpha.2') {
+        Object.assign(manifest.devDependencies, {
+          '@deepseek-ai/dsh-session-store': options.sdk,
+          '@deepseek-ai/dsh-session-data-persisted': options.sdk,
+          '@deepseek-ai/cordis': '4.2.2-alpha.4',
+          '@deepseek-ai/schemastery': '3.20.2-alpha.4',
+          '@deepseek-ai/cosmokit': '1.10.2-alpha.4',
+        });
+      }
       writeFileSync(join(checkout, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
       rmSync(join(checkout, 'package-lock.json'), { force: true });
       runNpm(['install', '--ignore-scripts']);

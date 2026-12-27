@@ -26,7 +26,7 @@
 
 ## 开始使用
 
-需要 **Node.js 24+** 和兼容的 **DeepSeek Harness 0.2.3 alpha**（依赖范围见 [package.json](package.json)）。
+需要 **Node.js 24+** 和兼容的 **DeepSeek Harness 0.4.0-alpha.2**（依赖范围见 [package.json](package.json)）。
 
 在 DSH 的 **插件 / Plugins → 添加插件 / Add plugin** 中，在“包名或地址”输入 `@overspread/dsh-ltm`，安装并启用“长期记忆”。等待插件管理显示应用成功，再开一个新会话。需要固定版本时可输入 `@overspread/dsh-ltm@1.2.1`。完整步骤见 [安装指南](docs/INSTALL.md)。
 

@@ -126,7 +126,7 @@ function legacyFields(db){
 }
 
 test('migration dry-run is read-only, requires exact v2, and does not create missing files',async t=>{
-  const{dir,track}=fixture(t);const path=join(dir,'legacy.sqlite');const writer=track(legacyFixture(path,{wal:true}));
+  const{dir,track}=fixture(t);const path=join(dir,'legacy.sqlite');track(legacyFixture(path,{wal:true}));
   const before=readFileSync(path);const walBefore=readFileSync(path+'-wal');
   const preview=await migrateV2ToV3(path);assert.equal(preview.applied,false);assert.equal(preview.readOnly,true);assert.deepEqual(preview.counts,{memories:2,revisions:3});
   assert.equal(classifyDatabase(path).classification,'legacy-v2');assert.deepEqual(readFileSync(path),before);assert.deepEqual(readFileSync(path+'-wal'),walBefore);

@@ -53,7 +53,10 @@ node scripts/benchmark-memory.mjs --sizes 1000,10000 --layouts single,mixed --co
 ```sh
 npm run verify:release
 npm run verify:release -- --sdk 0.2.3-alpha.3
+npm run verify:release -- --sdk 0.4.0-alpha.2
 ```
+
+默认使用锁文件中的 0.2.3-alpha.2 做兼容性回归。使用 `--sdk 0.4.0-alpha.2` 可验证当前宿主的会话创建和记忆状态读取接口。
 
 这些检查覆盖依赖安装、回归、语料结构、包边界、打包后的调用方导入和浏览器入口注册；不会证明真实 Host 的安装状态、页面交互、模型表现或崩溃恢复。
 
