@@ -1,3 +1,4 @@
+import { codePointLength } from './lib/text.js';
 import { isAbsolute } from 'node:path';
 import { DEFAULT_DATABASE_PATH, MemoryStore, PROMPT_CHAR_LIMIT, PROMPT_ITEM_LIMIT, validateEscapeSequences } from './lib/store.js';
 import { registerMemoryTools } from './lib/tools.js';
@@ -41,7 +42,7 @@ function evidenceWindowNotice(evidence) {
     return '较早的未处理来源已超出记忆窗口。审阅时请核对遗漏，不能声称已检查完整会话。';
   }
   const limits = SESSION_EVIDENCE_LIMITS;
-  const characters = events.reduce((total, event) => total + Array.from(event.text).length, 0);
+  const characters = events.reduce((total, event) => total + codePointLength(event.text), 0);
   if (events.length >= limits.events - 1 || characters >= limits.characters - limits.eventCharacters) {
     return '记忆来源窗口接近上限。如有尚未处理的重要决定或纠正，请及时审阅。普通命令输出无需逐条整理。';
   }

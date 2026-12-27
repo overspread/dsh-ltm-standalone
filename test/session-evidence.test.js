@@ -226,3 +226,15 @@ test('workspace barrier replay is checkpoint-stable and inherited parent directo
   assert.deepEqual(child.events.map(event => event.seq), [4]);
   assert.equal(definition.stateVersion, 2, 'Prior checkpoint fold semantics must be invalidated.');
 });
+
+test('large Unicode tool results keep whole code points and both digests at the prefix boundary', () => {
+  const prefix = '中'.repeat(3997) + 'e\u0301🚀';
+  const text = prefix + '😀测'.repeat(50000);
+  const [event] = fold([call(0), result(1, 'call-0', text)]).events;
+  assert.equal(event.text, prefix);
+  assert.equal(event.truncated, true);
+  assert.equal(event.fullLength, 104000);
+  assert.equal(event.hash, createHash('sha256').update(prefix).digest('hex'));
+  assert.equal(event.fullHash, createHash('sha256').update(text).digest('hex'));
+  assert.equal(fold([user(0, prefix)]).events[0].truncated, false);
+});
