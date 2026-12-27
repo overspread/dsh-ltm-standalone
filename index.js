@@ -17,6 +17,8 @@ export const Config=Schema.object({
   memoryMode:Schema.union([Schema.const(null),Schema.const('automatic'),Schema.const('review'),Schema.const('off')]).default(null).volatile(),
   sessionMemoryEnabled:Schema.boolean().volatile(),
   automaticMemoryEnabled:Schema.boolean().volatile(),
+  sessionMemoryMarkdownEnabled:Schema.boolean().default(true).volatile(),
+  sessionMemoryMarkdownPath:Schema.union([Schema.const(null),Schema.string()]).default(null).volatile(),
   memoryModel:Schema.transform(Schema.union([Schema.const(null),Schema.object({provider:Schema.string().required(),model:Schema.string().required()})]),validateMemoryModel).default(null).volatile(),
 });
 const live=value=>isVolatile(value)?value.get():value;
@@ -57,8 +59,10 @@ export async function apply(ctx,config={}){
   validateEscapeSequences(escapeSequences);
   const memoryModeForExec=()=>resolveMemoryMode(config);
   const initialMode=memoryModeForExec();
-  const sessionMemoryMarkdownPath=config.sessionMemoryMarkdownPath??null;
-  if(sessionMemoryMarkdownPath!==null&&(typeof sessionMemoryMarkdownPath!=='string'||!isAbsolute(sessionMemoryMarkdownPath)||!sessionMemoryMarkdownPath.toLocaleLowerCase().endsWith('.md')))throw new TypeError('sessionMemoryMarkdownPath must be an absolute Markdown file path or null.');
+  const sessionMemoryMarkdownPath=()=>{const path=live(config.sessionMemoryMarkdownPath)??null;if(path!==null&&(typeof path!=='string'||!isAbsolute(path)||!path.toLocaleLowerCase().endsWith('.md')))throw new TypeError('sessionMemoryMarkdownPath must be an absolute Markdown file path or null.');return path;};
+  sessionMemoryMarkdownPath();
+  const markdownEnabledForExec=()=>{const enabled=live(config.sessionMemoryMarkdownEnabled)??true;if(typeof enabled!=='boolean')throw new TypeError('sessionMemoryMarkdownEnabled must be a boolean.');return enabled;};
+  markdownEnabledForExec();
   if(!Number.isSafeInteger(promptRecentCount)||promptRecentCount<1||promptRecentCount>PROMPT_ITEM_LIMIT)throw new RangeError('promptRecentCount is out of range.');
   if(!Number.isSafeInteger(promptMaxChars)||promptMaxChars<256||promptMaxChars>PROMPT_CHAR_LIMIT)throw new RangeError('promptMaxChars is out of range.');
   if(promptMaxTokens!==undefined&&(!Number.isSafeInteger(promptMaxTokens)||promptMaxTokens<1||promptMaxTokens>100000))throw new RangeError('promptMaxTokens is out of range.');
@@ -112,13 +116,13 @@ export async function apply(ctx,config={}){
           }});
         };
         if(mode==='review'){
-        removeSessionTools=registerSessionMemoryTools(ctx,store,scopedDefine,{scopeForExec:scopeResolver.scopeForExec,markdownPath:sessionMemoryMarkdownPath,beforeWrite});
+        removeSessionTools=registerSessionMemoryTools(ctx,store,scopedDefine,{scopeForExec:scopeResolver.scopeForExec,markdownPath:sessionMemoryMarkdownPath,markdownEnabled:markdownEnabledForExec,beforeWrite});
         removeSessionPrompt=ctx.systemPrompt.section({name:'plugin:dsh-ltm-standalone:session-memory',order:promptOrder+1,interpolate:false,text:SESSION_MEMORY_PROMPT});
       }else if(mode==='automatic'){
         const handle=await ctx.sessionProjections.register(SESSION_EVIDENCE_PROJECTION);
         if(!current()){await handle.dispose();return;}
         evidenceHandle=handle;
-        removeSessionTools=registerAutomaticMemoryTools(ctx,store,scopedDefine,{scopeForExec:scopeResolver.scopeForExec,evidenceForExec:createEvidenceForExec(handle,{
+        removeSessionTools=registerAutomaticMemoryTools(ctx,store,scopedDefine,{scopeForExec:scopeResolver.scopeForExec,markdownPath:sessionMemoryMarkdownPath,markdownEnabled:markdownEnabledForExec,evidenceForExec:createEvidenceForExec(handle,{
           sessionQueryForExec:()=>{try{return ctx.get('sessionQuery');}catch{return undefined;}},
           scopeForExec:scopeResolver.scopeForExec,
         }),controlState,memoryModelForExec,planForReview:(review,exec,selection)=>{

@@ -46,13 +46,17 @@ DSH 插件管理负责安装和挂载。不要手改 profile 的 `package.json`�
 | 逐条确认 | `review` | 先展示候选原文，经你明确同意后保存 |
 | 关闭会话整理 | `off` | 保留召回与显式记忆管理，不删除已有数据 |
 
-模式和模型可一起修改，点击一次 **保存**。保存等待上限为 20 秒；超时只表示结果尚未确认，不代表修改失败。先点击 **核对已同步设置**，仍未同步时重新连接或刷新页面，再决定是否保存，勿盲目重试。
+同页的 **同步到Markdown** 默认开启，可独立开关：整理模式决定会话何时保存记忆到 SQLite，同步选项决定成功保存时是否追加 Markdown。关闭同步不会停止数据库保存，也不会删除已有 Markdown 文件。修改同步选项并保存后，立即作用于后续写入，不会使已有 review 或待确认候选失效；重新启用不会自动补录关闭期间的记录。
+
+模式、模型和 Markdown 同步选项可一起修改，点击一次 **保存**。保存等待上限为 20 秒；超时只表示结果尚未确认，不代表修改失败。先点击 **核对已同步设置**，仍未同步时重新连接或刷新页面，再决定是否保存，勿盲目重试。
 
 `memoryMode` 默认为 `null`，仅为空或未配置时才按兼容开关推导：`sessionMemoryEnabled=true` 为逐条确认，`automaticMemoryEnabled=true` 为自动整理，两项为 `false` 时关闭；两项同时为 `true` 会拒绝启动。显式选择模式后，这两个开关不再决定当前模式。
 
 切换模式会使原 review 和待确认候选失效，须重新检查或提议；已有记忆、暂停和回执保留。关闭会话整理不等于硬暂停，重新启用后仍可能检查关闭期间的来源；若要求期间内容以后也不保存，请使用 [暂停入口](#暂停与恢复)。模式启用失败时，可先关闭会话整理再切回目标模式，或在插件管理中重载本插件。
 
-逐条确认模式可配置 `sessionMemoryMarkdownPath`，作为已确认新记忆的 Markdown 镜像；设为 `null` 可关闭镜像。自动模式只使用 SQLite 版本历史与 DSH 工具结果，不追加 Markdown 流水账。
+自动整理和逐条确认模式都使用 `sessionMemoryMarkdownEnabled` 控制是否追加 Markdown 镜像，默认值为 `true`。输出路径由 `sessionMemoryMarkdownPath` 指定，bundle 默认路径为 `$DSH_HOME/memory/entries-standalone.md`；路径设为 `null` 时，即使同步选项开启也不写 Markdown。启用同步时，自动模式在新增、更新或合并成功后追加最终记忆，逐条确认模式在获批且成功新增后追加；跳过、暂缓及普通重复不追加。同一自动操作的重试按数据库、记忆 ID 与修订号去重，也可补写此前失败的镜像。
+
+Markdown 是追加流水，不是数据库当前状态的完整快照：旧记录会保留，已有历史不会自动补录。SQLite 与 Markdown 不保证原子双写；镜像失败会通过 `markdown.status: failed` 单独报告，已提交的数据库记忆仍然有效。自动整理会留下 `markdown_write_failed` 回执，并在问题处理前阻止窗口完成；模型应告知同步失败。修复路径或文件权限后，可重试同一自动整理操作补写并解决回执，不必重复创建或修改记忆。
 
 ## 选择整理模型
 
@@ -90,6 +94,8 @@ DSH 插件管理负责安装和挂载。不要手改 profile 的 `package.json`�
 | `defaultScope` | 空字符串 | 无法识别项目时使用的范围；空字符串表示全局 |
 | `memoryMode` | `null` | 按兼容开关推导，默认自动整理；可通过配置页选择 `automatic` / `review` / `off` |
 | `memoryModel` | `null` | 跟随当前会话；指定时为 `{ provider, model }`，建议通过配置页选择 |
+| `sessionMemoryMarkdownEnabled` | `true` | 配置页“同步到Markdown”；独立控制后续镜像写入，不影响数据库保存 |
+| `sessionMemoryMarkdownPath` | `$DSH_HOME/memory/entries-standalone.md` | Markdown 输出路径；设为 `null` 时禁用镜像 |
 | `maxTextChars` | `2000` | 单条正文字符上限 |
 | `promptRecentCount` | `10` | 常驻召回条数上限 |
 | `promptMaxChars` | `2000` | 常驻召回字符预算 |

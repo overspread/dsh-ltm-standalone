@@ -15,6 +15,7 @@ test('bundle targets an isolated database path and restores config defaults',()=
   for(const key of ['defaultScope','autoProjectScope','escapeSequences','promptRecentCount','promptMaxChars','promptMaxTokens','promptTokenizerPath','maxTextChars','searchLimitDefault','searchLimitMax','promptOrder','dedupeThreshold','dedupeCosineThreshold','staleAfterDays'])assert.match(patch,new RegExp('\\n\\s+'+key+':'));
   assert.match(patch,/memoryMode: null/u);
   assert.match(patch,/memoryModel: null/u);
+  assert.match(patch,/sessionMemoryMarkdownEnabled: true/u);
   assert.equal(manifest.exports['./client'],'./client.js');
   assert.ok(manifest.files.includes('client.js'));
   assert.equal(manifest.dsh.client.platform,'web');

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -65,7 +65,8 @@ test('actual Cordis auto plugin assembles without a Session, commits logged evid
   const seed = new MemoryStore(database);
   seed.save({ title: 'Runtime seed', content: '测试项目的约束应保留适用条件。', tier: 'core', scope: 'runtime-project' });
   seed.close();
-  const fiber = ctx.plugin(memoryPlugin, { path: database, autoProjectScope: false, defaultScope: 'runtime-project' });
+  const markdownPath = join(directory, 'entries.md');
+  const fiber = ctx.plugin(memoryPlugin, { path: database, autoProjectScope: false, defaultScope: 'runtime-project', sessionMemoryMarkdownPath: markdownPath });
   await fiber;
   assert.equal(definitions(ctx.tools).length, 18);
   assert.deepEqual(definitions(ctx.tools).filter(definition => definition.name.startsWith('memory_session_')).map(definition => definition.name), ['memory_session_status', 'memory_session_pause', 'memory_session_review', 'memory_session_apply', 'memory_session_finish']);
@@ -97,6 +98,8 @@ test('actual Cordis auto plugin assembles without a Session, commits logged evid
   assert.equal(saved.record.scope, 'runtime-project');
   assert.equal(saved.record.tier, 'archive');
   assert.equal(saved.record.verifiedAt, null);
+  assert.equal(saved.markdown.status, 'written');
+  assert.match(readFileSync(markdownPath, 'utf8'), /本项目优先使用简体中文说明测试结果，同时保留失败情况。/u);
   assert.ok(saved.record.sources.some(source => source.ref === 'session:' + session.id + '@' + userEvent.seq));
   const finished = await invoke(agent, 'memory_session_finish', { reviewId: review.reviewId });
   assert.equal(finished.status, 'review_completed');
@@ -330,6 +333,117 @@ async function switchMode(ctx,fiber,mode,count){
   }
   assert.equal(definitions(ctx.tools).length,count);
 }
+
+test('Markdown sync is a validated volatile boolean with an enabled default', () => {
+  for (const schema of [memoryPlugin.Config, new Schema(JSON.parse(JSON.stringify(memoryPlugin.Config.toJSON())))]) {
+    assert.equal(schema({}).sessionMemoryMarkdownEnabled.get(), true);
+    assert.equal(schema({}).sessionMemoryMarkdownPath.get() ?? null, null);
+    assert.equal(schema({ sessionMemoryMarkdownPath: null }).sessionMemoryMarkdownPath.get(), null);
+    const path = join(tmpdir(), 'memory', 'entries.md');
+    const configured = schema({ sessionMemoryMarkdownPath: path });
+    assert.equal(isVolatile(configured.sessionMemoryMarkdownPath), true);
+    assert.equal(configured.sessionMemoryMarkdownPath.get(), path);
+    for (const invalid of [false, 0, 1, {}]) assert.throws(() => schema({ sessionMemoryMarkdownPath: invalid }));
+    for (const enabled of [true, false]) {
+      const config = schema({ sessionMemoryMarkdownEnabled: enabled });
+      assert.equal(isVolatile(config.sessionMemoryMarkdownEnabled), true);
+      assert.equal(config.sessionMemoryMarkdownEnabled.get(), enabled);
+    }
+    for (const invalid of ['false', 0, 1, {}]) assert.throws(() => schema({ sessionMemoryMarkdownEnabled: invalid }));
+  }
+  assert.equal(memoryPlugin.Config.dict.sessionMemoryMarkdownEnabled.meta.volatile, true);
+  assert.equal(memoryPlugin.Config.dict.sessionMemoryMarkdownPath.meta.volatile, true);
+});
+
+async function setMarkdownSync(ctx, fiber, enabled) {
+  updateVolatile(fiber.effectiveConfig.sessionMemoryMarkdownEnabled, createVolatile(enabled));
+  ctx.emit('loader/volatile-update', [['sessionMemoryMarkdownEnabled']]);
+  await new Promise(resolve => setImmediate(resolve));
+}
+
+async function setMarkdownPath(ctx, fiber, path) {
+  updateVolatile(fiber.effectiveConfig.sessionMemoryMarkdownPath, createVolatile(path));
+  ctx.emit('loader/volatile-update', [['sessionMemoryMarkdownPath']]);
+  await new Promise(resolve => setImmediate(resolve));
+}
+
+test('live Markdown sync changes affect subsequent automatic writes without resetting reviews or database saves', async t => {
+  const { ctx, directory, database, invoke } = await fixture(t);
+  const markdownPath = join(directory, 'entries.md');
+  const fiber = ctx.plugin(memoryPlugin, { path: database, memoryMode: 'automatic', autoProjectScope: false, sessionMemoryMarkdownPath: markdownPath });
+  await fiber;
+  const session = ctx.sessions.create('markdown-toggle-auto', { meta: { cwd: directory } }); const agent = { session };
+  const activeReview = ctx.tools.get('memory_session_review');
+  const save = async (content, beforeApply) => {
+    const event = session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: content }] }), { surfaceOp: 'append' });
+    const review = await invoke(agent, 'memory_session_review', {});
+    if (beforeApply) await beforeApply();
+    const result = await invoke(agent, 'memory_session_apply', { reviewId: review.reviewId, action: 'create', text: content, kind: 'project_decision', reason: '用户明确提出长期项目约定。', evidence: [{ seq: event.seq, quote: content }] });
+    assert.equal(result.status, 'saved');
+    assert.equal((await invoke(agent, 'memory_session_finish', { reviewId: review.reviewId })).status, 'review_completed');
+    return result;
+  };
+  assert.equal((await save('以后本项目的维护说明用简体中文。')).markdown.status, 'written');
+  const original = readFileSync(markdownPath, 'utf8');
+  const databaseOnly = await save('每次发布必须先完成两位维护者的审批。', () => setMarkdownSync(ctx, fiber, false));
+  assert.equal(databaseOnly.markdown.status, 'disabled');
+  assert.equal(readFileSync(markdownPath, 'utf8'), original);
+  assert.equal(ctx.tools.get('memory_session_review'), activeReview);
+  const mirrored = await save('该项目的离线文档统一放在 docs/manual 目录。', () => setMarkdownSync(ctx, fiber, true));
+  assert.equal(mirrored.markdown.status, 'written');
+  const markdown = readFileSync(markdownPath, 'utf8');
+  assert.ok(markdown.includes('以后本项目的维护说明用简体中文。'));
+  assert.ok(!markdown.includes(databaseOnly.record.content));
+  assert.ok(markdown.includes(mirrored.record.content));
+  const nextPath = join(directory, 'next.md');
+  const moved = await save('日志保留期限统一设为三十天。', () => setMarkdownPath(ctx, fiber, nextPath));
+  assert.equal(moved.markdown.status, 'written');
+  assert.ok(readFileSync(nextPath, 'utf8').includes(moved.record.content));
+  assert.equal(readFileSync(markdownPath, 'utf8'), markdown);
+  const withoutPath = await save('导出的报表默认使用 CSV 格式。', () => setMarkdownPath(ctx, fiber, null));
+  assert.equal(withoutPath.markdown.status, 'not_configured');
+  assert.ok(!readFileSync(nextPath, 'utf8').includes(withoutPath.record.content));
+  const check = new MemoryStore(database, { readOnly: true });
+  try { assert.equal(check.list().length, 5); } finally { check.close(); }
+  assert.equal(ctx.tools.get('memory_session_review'), activeReview);
+  await fiber.dispose();
+});
+
+test('live Markdown sync changes preserve pending review-mode candidates and existing Markdown', async t => {
+  const { ctx, directory, database, invoke } = await fixture(t);
+  const markdownPath = join(directory, 'entries.md');
+  const fiber = ctx.plugin(memoryPlugin, { path: database, memoryMode: 'review', autoProjectScope: false, sessionMemoryMarkdownPath: markdownPath, sessionMemoryMarkdownEnabled: false });
+  await fiber;
+  const session = ctx.sessions.create('markdown-toggle-review', { meta: { cwd: directory } }); const agent = { session };
+  const activeConfirm = ctx.tools.get('memory_session_confirm');
+  let candidate = await invoke(agent, 'memory_session_propose', { text: '界面中的日期统一使用年、月、日。' });
+  assert.equal(existsSync(markdownPath), false);
+  await setMarkdownSync(ctx, fiber, true);
+  assert.equal((await invoke(agent, 'memory_session_confirm', { candidateId: candidate.candidateId, approved: true })).markdown.status, 'written');
+  const original = readFileSync(markdownPath, 'utf8');
+  candidate = await invoke(agent, 'memory_session_propose', { text: '文档中的示例命令应注明工作目录。' });
+  await setMarkdownSync(ctx, fiber, false);
+  assert.equal((await invoke(agent, 'memory_session_confirm', { candidateId: candidate.candidateId, approved: true })).markdown.status, 'disabled');
+  assert.equal(readFileSync(markdownPath, 'utf8'), original);
+  assert.equal(ctx.tools.get('memory_session_confirm'), activeConfirm);
+  const nextPath = join(directory, 'next.md');
+  candidate = await invoke(agent, 'memory_session_propose', { text: '离线安装包统一提供 SHA256 校验值。' });
+  await setMarkdownSync(ctx, fiber, true);
+  await setMarkdownPath(ctx, fiber, nextPath);
+  const moved = await invoke(agent, 'memory_session_confirm', { candidateId: candidate.candidateId, approved: true });
+  assert.equal(moved.markdown.status, 'written');
+  assert.ok(readFileSync(nextPath, 'utf8').includes(moved.record.text));
+  assert.equal(readFileSync(markdownPath, 'utf8'), original);
+  candidate = await invoke(agent, 'memory_session_propose', { text: '公共接口的时间戳采用 UTC 时区。' });
+  await setMarkdownPath(ctx, fiber, null);
+  const withoutPath = await invoke(agent, 'memory_session_confirm', { candidateId: candidate.candidateId, approved: true });
+  assert.equal(withoutPath.markdown.status, 'not_configured');
+  assert.ok(!readFileSync(nextPath, 'utf8').includes(withoutPath.record.text));
+  assert.equal(ctx.tools.get('memory_session_confirm'), activeConfirm);
+  const check = new MemoryStore(database, { readOnly: true });
+  try { assert.equal(check.list().length, 4); } finally { check.close(); }
+  await fiber.dispose();
+});
 
 test('failed live activation can retry the same mode after the projection conflict is removed', async t => {
   const { ctx, directory, database, invoke } = await fixture(t);
