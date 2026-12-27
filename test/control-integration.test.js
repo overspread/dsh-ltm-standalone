@@ -182,8 +182,8 @@ test('CLI project pause and resume persist across processes and compose with ses
 test('CLI administrator resolution releases old-session backlog for an actual new-session automatic save', async t => {
   const h = fixture(t), ids = [];
   for (let index = 0; index < 32; index++) {
-    const id = h.state.begin({ scope: 'project-a', sessionId: 'old-' + index, reviewId: 'old-review-' + index, throughSeq: 0, action: 'hold' });
-    h.state.complete(id, { status: 'held', code: 'manual_hold' }); ids.push(id);
+    const id = h.state.begin({ scope: 'project-a', sessionId: 'old-' + index, reviewId: 'old-review-' + index, throughSeq: 0, action: 'apply' });
+    h.state.complete(id, { status: 'failed', code: 'operation_error' }); ids.push(id);
   }
   const definitions = new Map(), quote = '保留当前项目的失败测试结果。';
   const evidence = { sessionId: 'new-session', throughSeq: 1, events: [{ seq: 1, type: 'user/message', text: quote, hash: hashContent(quote), at: new Date(fixed).toISOString() }] };

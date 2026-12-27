@@ -46,7 +46,11 @@ node cli.js --db /absolute/path/memory.db resume --level session --scope 'actual
 
 `status`、`receipts`、`unresolved`、`holds` 均为只读诊断，不创建缺失的状态库，不返回记忆正文、引文、自由文本原因或原始报错。失败回执须由自动流程核对后成功重试，或以 `resolveReceiptIds` 明确处理；诊断命令不会替你确认、解决或删除失败。
 
-项目的未解决／暂缓队列合计上限为 32 条，跨会话累计。`pendingCount` / `unresolvedCount` 对应所选会话；`projectPendingCount` / `projectUnresolvedCount` 对应整个项目，`projectBlockedCount` 为两者之和，达到 `projectQueueLimit` 时 `projectQueueFull=true`。因此当前会话计数为零，也可能被旧会话的项目积压阻塞。
+项目的写入队列以 `projectBlockedCount` 和 `projectQueueFull` 为准。队列统计 `started`、`failed` 和 `related_not_saved`，跨会话累计，常规上限为 32。待重新审阅的 `needs_review` 不占写入名额，但会阻止覆盖该回执的本会话窗口完成。`unresolved` 列出这两类尚待处理的回执。`needsReviewCount` / `projectNeedsReviewCount` 单独统计待重新审阅项。`pendingCount` / `projectPendingCount` 只统计显式暂缓的 `held`，暂缓不阻塞，也可能随保留周期轮换。
+
+CLI 可在进程重启后发现已经落盘的待审阅回执。若状态库不可写或待审阅回执区已满，尚未落盘的失败只能由活动进程中的 `memory_session_status` 提示，CLI 无法报告这些内存状态。旧 review 过期、被替换、热重载或重启后须重新按可见来源审阅。若回执状态是 `started` 或正文提交状态不明，应先核对记忆记录和版本，避免重复写入。
+
+`lastSavedAt` 取自当前诊断范围内仍保留的最近一次成功写入回执。空值仅表示没有找到此类回执。如果自动工具根本未出现，先查看 Host 启动日志是否加载了插件。数据库完整性、空队列及回执时间都无法证明 Web 会话已启用自动整理。
 
 若旧会话已无法继续，由用户或管理员先省略 `--session-id` 查阅项目的回执，并核对相应记忆实际结果，再明确处理指定 ID：
 

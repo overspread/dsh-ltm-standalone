@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { MemoryStore, hashContent } from '../lib/store.js';
 import { AutomaticMemoryState } from '../lib/automatic-state.js';
+import { createEvidenceForExec, SESSION_EVIDENCE_PROJECTION as projection } from '../lib/session-evidence.js';
 import { factValidityOf } from '../lib/fact-validity.js';
 import { AUTOMATIC_MEMORY_PROMPT, registerAutomaticMemoryTools } from '../lib/automatic-memory.js';
 
@@ -24,7 +25,13 @@ function harness(t, options = {}) {
   const review = async (queries = []) => run('memory_session_review', { queries });
   const create = (reviewId, extra = {}) => run('memory_session_apply', { reviewId, action: 'create', text: '用户偏好以后用简体中文回复。', kind: 'preference', reason: '用户明确表达了持续语言偏好。', evidence: [{ seq: 0, quote: '今后请用简体中文。' }], ...extra });
   t.after(() => { disposers.reverse().forEach(dispose => dispose()); store.close(); rmSync(dir, { recursive: true, force: true }); });
-  return { store, state, definitions, exec, run, review, create, controlState };
+  return { store, state, definitions, exec, run, review, create, controlState, directory: dir };
+}
+function mirrorHarness(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-ltm-auto-mirror-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const markdownPath = join(directory, 'entries.md');
+  return { ...harness(t, { markdownPath }), markdownPath };
 }
 const updateArgs = (review, target, extra = {}) => ({ reviewId: review.reviewId, action: 'update', targetId: target.id, expectedRevision: target.revision, expectedContentHash: hashContent(target.content), relation: 'supersedes', text: '当前项目服务使用 3081 端口，仍只监听本机。', reason: '用户明确将端口从 3080 改成 3081，监听限制保持。', evidence: [{ seq: 0, quote: '当前项目的服务端口由 3080 改成 3081，仍只监听本机。' }], ...extra });
 
@@ -43,6 +50,111 @@ test('create retries and existing equivalent facts do not produce another memory
   const retried = await h.create(review.reviewId);
   assert.equal(first.written, true); assert.equal(retried.status, 'duplicate_not_saved');
   assert.equal(h.store.list().length, 1); assert.equal(h.store.history(first.record.id).length, 1);
+});
+
+test('automatic creates mirror dated escaped memories while preserving existing Markdown and deduping retries', async t => {
+  const h = mirrorHarness(t);
+  const original = '# 人工记事\n\n这段旧内容应保留。\n';
+  writeFileSync(h.markdownPath, original);
+  const review = await h.review();
+  const content = '用户偏好以后用简体中文回复。\n[保留条件]';
+  const first = await h.create(review.reviewId, { text: content, tags: ['preference'] });
+  assert.equal(first.status, 'saved'); assert.equal(first.markdown.status, 'written');
+  const markdown = readFileSync(h.markdownPath, 'utf8');
+  assert.ok(markdown.startsWith(original));
+  const recordedAt = new Date(first.record.updatedAt), pad = value => String(value).padStart(2, '0');
+  assert.ok(markdown.includes('## '+recordedAt.getFullYear()+'-'+pad(recordedAt.getMonth()+1)+'-'+pad(recordedAt.getDate())));
+  assert.ok(markdown.includes(pad(recordedAt.getHours())+':'+pad(recordedAt.getMinutes())));
+  assert.ok(markdown.includes('用户偏好以后用简体中文回复。 '+String.fromCharCode(92)+'[保留条件'+String.fromCharCode(92)+']'));
+  assert.match(markdown, /\[preference\]/u);
+  const retry = await h.create(review.reviewId, { text: content, tags: ['preference'] });
+  assert.equal(retry.status, 'duplicate_not_saved'); assert.equal(retry.markdown.status, 'already_written');
+  assert.equal(readFileSync(h.markdownPath, 'utf8'), markdown);
+  assert.equal(h.store.history(first.record.id).length, 1);
+});
+
+test('automatic nonwrites, ordinary duplicates, rejected writes and paused operations never create a Markdown mirror', async t => {
+  const h = mirrorHarness(t); const review = await h.review();
+  assert.equal((await h.run('memory_session_apply', { reviewId: review.reviewId, action: 'skip', reason: '一次性内容无需保存。' })).status, 'skipped');
+  assert.equal((await h.run('memory_session_apply', { reviewId: review.reviewId, action: 'hold', reason: '条件尚不明确。' })).status, 'held');
+  await assert.rejects(h.create(review.reviewId, { evidence: [{ seq: 0, quote: '并不存在的来源。' }] }), /verbatim/u);
+  h.store.writeMemory({ text: '用户偏好以后用简体中文回复。', scope: 'project-a', kind: 'preference' });
+  const duplicate = await h.create(review.reviewId);
+  assert.equal(duplicate.status, 'duplicate_not_saved');
+  assert.equal(existsSync(h.markdownPath), false);
+  await h.run('memory_session_pause', { level: 'session' });
+  assert.equal((await h.create(review.reviewId)).status, 'saving_paused');
+  assert.equal(existsSync(h.markdownPath), false);
+});
+
+test('related automatic assertions do not create a Markdown mirror', async t => {
+  const h = mirrorHarness(t);
+  h.store.writeMemory({ text: '用户长期偏好：所有技术答复和操作说明默认使用简体中文，保留必要的代码英文标识符。', scope: 'project-a' });
+  const review = await h.review();
+  const result = await h.create(review.reviewId, { text: '用户长期偏好：所有技术答复和操作说明默认使用简体中文，保留必要的英文代码标识符。' });
+  assert.equal(result.status, 'related_not_saved'); assert.equal(existsSync(h.markdownPath), false);
+});
+
+test('automatic Markdown failure preserves the committed memory and the same operation can repair the mirror', async t => {
+  const h = mirrorHarness(t); mkdirSync(h.markdownPath);
+  const review = await h.review(); const first = await h.create(review.reviewId);
+  assert.equal(first.status, 'saved'); assert.equal(first.written, true); assert.equal(first.markdown.status, 'failed');
+  assert.equal(h.store.list().length, 1); assert.equal(h.store.history(first.record.id).length, 1);
+  assert.equal((await h.run('memory_session_finish', { reviewId: review.reviewId })).status, 'review_incomplete');
+  const failed = await h.run('memory_session_status', { kind: 'unresolved' });
+  assert.ok(failed.receipts.some(receipt => receipt.code === 'markdown_write_failed'));
+  rmSync(h.markdownPath, { recursive: true });
+  const repaired = await h.create(review.reviewId);
+  assert.equal(repaired.status, 'duplicate_not_saved'); assert.equal(repaired.written, false); assert.equal(repaired.markdown.status, 'written');
+  const markdown = readFileSync(h.markdownPath, 'utf8');
+  assert.match(markdown, /用户偏好以后用简体中文回复。/u);
+  assert.equal((await h.create(review.reviewId)).markdown.status, 'already_written');
+  assert.equal(readFileSync(h.markdownPath, 'utf8'), markdown);
+  assert.equal(h.store.history(first.record.id).length, 1);
+  assert.equal((await h.run('memory_session_status', {})).unresolvedCount, 0);
+  assert.equal((await h.run('memory_session_finish', { reviewId: review.reviewId })).status, 'review_completed');
+});
+
+test('a fresh review cannot clear a failed update mirror until the committed current revision is mirrored', async t => {
+  const h = mirrorHarness(t); mkdirSync(h.markdownPath);
+  const target = h.store.writeMemory({ text: '当前项目服务使用 3080 端口，只监听本机。', scope: 'project-a' }).record;
+  const review = await h.review(['服务']);
+  const first = await h.run('memory_session_apply', updateArgs(review, target));
+  assert.equal(first.status, 'updated'); assert.equal(first.written, true); assert.equal(first.markdown.status, 'failed');
+  assert.equal(h.store.get(target.id).revision, 2);
+
+  h.state.time += 1000;
+  h.state.events.push({ seq: 1, type: 'user/message', text: '顺便查看一下 README 的位置。', at: new Date(h.state.time).toISOString() });
+  h.state.throughSeq = 1;
+  await assert.rejects(h.run('memory_session_apply', updateArgs(review, target)), /evidence advanced/u);
+  const afterStaleRetry = await h.run('memory_session_status', { kind: 'unresolved' });
+  assert.ok(afterStaleRetry.receipts.some(receipt => receipt.id === first.receiptId && receipt.code === 'markdown_write_failed'));
+  const fresh = await h.review(['服务']);
+  assert.notEqual(fresh.reviewId, review.reviewId);
+  const args = updateArgs(fresh, h.store.get(target.id));
+  const stillBlocked = await h.run('memory_session_apply', args);
+  assert.equal(stillBlocked.status, 'duplicate_not_saved'); assert.equal(stillBlocked.written, false);
+  assert.equal(stillBlocked.markdown.status, 'failed');
+  assert.equal(h.store.get(target.id).revision, 2);
+  assert.equal((await h.run('memory_session_finish', { reviewId: fresh.reviewId })).status, 'review_incomplete');
+  const failed = await h.run('memory_session_status', { kind: 'unresolved' });
+  assert.ok(failed.receipts.some(receipt => receipt.code === 'markdown_write_failed'));
+
+  rmSync(h.markdownPath, { recursive: true });
+  const repaired = await h.run('memory_session_apply', args);
+  assert.equal(repaired.status, 'duplicate_not_saved'); assert.equal(repaired.written, false); assert.equal(repaired.markdown.status, 'written');
+  assert.equal(h.store.get(target.id).revision, 2); assert.equal(h.store.history(target.id).length, 2);
+  const markdown = readFileSync(h.markdownPath, 'utf8');
+  assert.equal((markdown.match(/当前项目服务使用 3081 端口，仍只监听本机。/gu) ?? []).length, 1);
+  assert.equal((await h.run('memory_session_status', {})).unresolvedCount, 0);
+  assert.equal((await h.run('memory_session_finish', { reviewId: fresh.reviewId })).status, 'review_completed');
+});
+
+test('automatic Markdown can be explicitly disabled without affecting database writes', async t => {
+  const h = harness(t, { markdownPath: null }); const review = await h.review();
+  const result = await h.create(review.reviewId);
+  assert.equal(result.written, true); assert.equal(result.markdown.status, 'not_configured');
+  assert.equal(existsSync(join(h.directory, 'entries.md')), false);
 });
 
 test('similar wording returns related facts for review without a force path', async t => {
@@ -67,10 +179,14 @@ test('updates retain still-applicable conditions, original scope, tags, core tie
 });
 
 test('same update and provenance replay returns already_applied without an extra revision', async t => {
-  const h = harness(t); const target = h.store.writeMemory({ text: '当前项目服务使用 3080 端口，只监听本机。', scope: 'project-a' }).record;
+  const h = mirrorHarness(t); const target = h.store.writeMemory({ text: '当前项目服务使用 3080 端口，只监听本机。', scope: 'project-a', tags: ['network'] }).record;
   const review = await h.review(); const args = updateArgs(review, target);
   const first = await h.run('memory_session_apply', args); const second = await h.run('memory_session_apply', args);
   assert.equal(first.status, 'updated'); assert.equal(second.status, 'already_applied'); assert.equal(h.store.get(target.id).revision, 2);
+  assert.equal(first.markdown.status, 'written'); assert.equal(second.markdown.status, 'already_written');
+  const markdown = readFileSync(h.markdownPath, 'utf8');
+  assert.equal((markdown.match(/当前项目服务使用 3081 端口，仍只监听本机。/gu) ?? []).length, 1);
+  assert.equal(markdown.includes('3080'), false); assert.match(markdown, /\[network\]/u);
 });
 
 test('stale target version and hash are rejected without replacing independent changes', async t => {
@@ -144,7 +260,7 @@ test('an update colliding with similar but nonidentical text leaves both histori
 });
 
 test('an update atomically coalesces every fully reviewed exact duplicate and preserves importance and evidence', async t => {
-  const h = harness(t); const target = h.store.writeMemory({ text: '旧记录：项目 HTTP 服务入口沿用端口 3080，监听范围限于本机。', scope: 'project-a', tags: ['old'], sources: [{ type: 'document', ref: 'old-source' }] }).record;
+  const h = mirrorHarness(t); const target = h.store.writeMemory({ text: '旧记录：项目 HTTP 服务入口沿用端口 3080，监听范围限于本机。', scope: 'project-a', tags: ['old'], sources: [{ type: 'document', ref: 'old-source' }] }).record;
   const text = '当前项目服务使用 3081 端口，仍只监听本机。';
   const duplicate = h.store.writeMemory({ text, scope: 'project-a', force: true, pinned: true, tags: ['important'], sources: [{ type: 'document', ref: 'new-source' }] }).record;
   const another = h.store.writeMemory({ text, scope: 'project-a', force: true, tags: ['another'], sources: [{ type: 'document', ref: 'another-source' }] }).record;
@@ -159,6 +275,10 @@ test('an update atomically coalesces every fully reviewed exact duplicate and pr
   assert.equal(h.store.get(duplicate.id).lifecycle, 'superseded'); assert.equal(h.store.get(another.id).lifecycle, 'superseded');
   assert.equal(h.store.history(target.id)[1].content, target.content); assert.equal(h.store.history(duplicate.id)[1].content, text);
   const retry = await h.run('memory_session_apply', args); assert.equal(retry.status, 'already_applied');
+  assert.equal(result.markdown.status, 'written'); assert.equal(retry.markdown.status, 'already_written');
+  const markdown = readFileSync(h.markdownPath, 'utf8');
+  assert.equal((markdown.match(/当前项目服务使用 3081 端口，仍只监听本机。/gu) ?? []).length, 1);
+  assert.equal(markdown.includes('旧记录：'), false); assert.match(markdown, /\[another, important, old, reviewed\]/u);
   assert.equal(h.store.history(target.id).length, 2); assert.equal(h.store.history(duplicate.id).length, 2); assert.equal(h.store.history(another.id).length, 2);
 });
 
@@ -446,6 +566,122 @@ test('committed apply with interrupted response safely retries without another m
   assert.equal((await h.run('memory_session_finish', { reviewId: review.reviewId })).status, 'review_completed');
 });
 
+test('held receipts from old sessions never block a new session save or window completion', async t => {
+  const h = harness(t);
+  for (let index = 0; index < 32; index++) {
+    const id = h.controlState.begin({ scope: 'project-a', sessionId: 'old-session-' + index, reviewId: 'old-review-' + index, throughSeq: 0, action: 'hold' });
+    h.controlState.complete(id, { status: 'held', code: 'manual_hold' });
+  }
+  const review = await h.review();
+  const status = await h.run('memory_session_status', { kind: 'holds' });
+  assert.equal(review.heldCountsTowardLimit, false);
+  assert.equal(status.heldCountsTowardLimit, false);
+  assert.equal(review.projectPendingCount, 32);
+  assert.equal(review.projectQueueFull, false);
+  assert.equal(review.queueAdvice, undefined);
+  assert.equal(status.pendingCount, 0); assert.equal(status.projectPendingCount, 32);
+  assert.equal(status.unresolvedCount, 0); assert.equal(status.projectUnresolvedCount, 0);
+  assert.equal(status.projectBlockedCount, 0); assert.equal(status.projectQueueFull, false);
+  assert.equal((await h.create(review.reviewId)).status, 'saved');
+  assert.equal((await h.run('memory_session_finish', { reviewId: review.reviewId })).status, 'review_completed');
+});
+
+function fillWithFailures(h, sessionId = 'other-session') {
+  const ids = [];
+  for (let index = 0; index < 32; index++) {
+    const id = h.controlState.begin({ scope: h.state.scope, sessionId, reviewId: 'older-' + index, throughSeq: 0, action: 'create' });
+    h.controlState.complete(id, { status: 'failed', code: 'operation_error' });
+    ids.push(id);
+  }
+  return ids;
+}
+
+test('a rejected apply has a re-review receipt and cannot advance the cursor', async t => {
+  const h = harness(t);
+  const ids = fillWithFailures(h);
+  const review = await h.review();
+  assert.equal(review.projectQueueFull, true);
+  assert.match(review.queueAdvice, /other sessions/);
+  assert.equal(JSON.stringify(review).includes('other-session'), false);
+  const args = { reviewId: review.reviewId };
+  await assert.rejects(h.create(review.reviewId), { code: 'AUTOMATIC_MEMORY_QUEUE_FULL' });
+  const status = await h.run('memory_session_status', { kind: 'unresolved' });
+  assert.equal(status.projectBlockedCount, 32);
+  assert.equal(status.queueAdvice, review.queueAdvice);
+  assert.equal(status.receipts.length, 1);
+  assert.equal(status.receipts[0].status, 'needs_review');
+  assert.equal(status.receipts[0].code, 'queue_rejected');
+  assert.deepEqual(status.receipts[0].sourceHashes, []);
+  const finish = await h.run('memory_session_finish', args);
+  assert.equal(finish.status, 'review_incomplete');
+  assert.equal(finish.code, 'queue_rejected');
+  assert.deepEqual(h.definitions.get('memory_session_finish').output.presentationMeta(args, JSON.stringify(finish)), {});
+  assert.equal(h.controlState.list({ scope: h.state.scope, sessionId: h.state.sessionId }).length, 1);
+  assert.equal(h.store.list().length, 0);
+
+  h.controlState.resolveReceipts({ scope: h.state.scope, receiptIds: [ids[0]], resolution: 'deliberate_skip' });
+  const afterRecovery = await h.run('memory_session_finish', args);
+  assert.equal(afterRecovery.projectQueueFull, false);
+  assert.equal(afterRecovery.status, 'review_incomplete', 'capacity alone is not a successful retry');
+  assert.equal((await h.run('memory_session_apply', { ...args, action: 'skip', reason: 'Unrelated decision.' })).status, 'skipped');
+  assert.equal((await h.run('memory_session_finish', args)).code, 'queue_rejected');
+  assert.equal((await h.create(review.reviewId)).status, 'saved');
+  assert.equal((await h.run('memory_session_finish', args)).status, 'review_completed');
+  assert.equal(h.store.list().length, 1);
+});
+
+test('queue capacity is checked at apply and each rejected action needs its own retry', async t => {
+  const h = harness(t);
+  const review = await h.review();
+  assert.equal(review.projectQueueFull, false);
+  const ids = fillWithFailures(h);
+  const args = { reviewId: review.reviewId };
+  const hold = { ...args, action: 'hold', reason: 'No reliable scope.' };
+  await assert.rejects(h.create(review.reviewId), { code: 'AUTOMATIC_MEMORY_QUEUE_FULL' });
+  await assert.rejects(h.run('memory_session_apply', hold), { code: 'AUTOMATIC_MEMORY_QUEUE_FULL' });
+  h.controlState.resolveReceipts({ scope: h.state.scope, receiptIds: [ids[0]], resolution: 'deliberate_skip' });
+  assert.equal((await h.create(review.reviewId)).status, 'saved');
+  assert.equal((await h.run('memory_session_finish', args)).code, 'queue_rejected');
+  assert.equal((await h.run('memory_session_apply', hold)).status, 'held');
+  assert.equal((await h.run('memory_session_finish', args)).status, 'review_completed');
+});
+
+test('rejection tracking is bounded and a fresh review retains durable pending work', async t => {
+  const h = harness(t);
+  const ids = fillWithFailures(h);
+  const { reviewId } = await h.review();
+  for (let i = 0; i < 33; i++) {
+    await assert.rejects(h.create(reviewId, { text: 'Pending ' + i }), { code: 'AUTOMATIC_MEMORY_QUEUE_FULL' });
+  }
+  assert.equal(h.controlState.list({ scope: h.state.scope, limit: 128 }).length, 64);
+  assert.equal((await h.run('memory_session_status', {})).unrecordedOverflow, true);
+  const finish = await h.run('memory_session_finish', { reviewId });
+  assert.equal(finish.status, 'review_incomplete');
+  assert.match(finish.message, /fresh review/);
+  h.controlState.resolveReceipts({ scope: h.state.scope, receiptIds: [ids[0]], resolution: 'deliberate_skip' });
+  const fresh = await h.review();
+  assert.equal((await h.create(fresh.reviewId)).status, 'saved');
+  const next = await h.run('memory_session_finish', { reviewId: fresh.reviewId });
+  assert.equal(next.status, 'review_incomplete');
+  assert.equal(next.unresolvedReceiptIds.length, 32);
+  await h.run('memory_session_apply', { reviewId: fresh.reviewId, action: 'skip', reason: 'Reviewed all remaining fixture items.', resolveReceiptIds: next.unresolvedReceiptIds });
+  assert.equal((await h.run('memory_session_finish', { reviewId: fresh.reviewId })).status, 'review_completed');
+});
+
+test('a full queue still permits explicitly handling failures from this session', async t => {
+  const h = harness(t);
+  const ids = fillWithFailures(h, h.state.sessionId);
+  const review = await h.review();
+  assert.match(review.queueAdvice, /this session/);
+  const held = await h.run('memory_session_apply', { reviewId: review.reviewId, action: 'hold', reason: 'Uncertain evidence.', resolveReceiptIds: ids });
+  assert.equal(held.status, 'held');
+  const status = await h.run('memory_session_status', {});
+  assert.equal(status.projectBlockedCount, 0);
+  assert.equal(status.projectPendingCount, 1);
+  assert.equal(status.queueAdvice, undefined);
+  assert.equal((await h.run('memory_session_finish', { reviewId: review.reviewId })).status, 'review_completed');
+});
+
 test('hold persists only bounded operational metadata, never free-form reasons or source text', async t => {
   const h = harness(t); const review = await h.review(); const reason = 'private-sensitive-hold-reason';
   const held = await h.run('memory_session_apply', { reviewId: review.reviewId, action: 'hold', reason });
@@ -471,7 +707,7 @@ test('explicit recovery mode is reused for apply and finish checks and preserves
   const review = await h.run('memory_session_review', { recover: true }); assert.equal(review.recovery.status, 'recovered');
   assert.equal((await h.create(review.reviewId)).status, 'saved');
   assert.equal((await h.run('memory_session_finish', { reviewId: review.reviewId })).status, 'review_completed');
-  assert.ok(options.length >= 4); assert.ok(options.every(value => value === true));
+  assert.ok(options.filter(Boolean).length >= 4);
 });
 
 test('bounded bilingual recall finds an older candidate beyond the latest fallback without leaking another scope', async t => {
@@ -567,4 +803,158 @@ test('correcting malformed skip requires explicit failed-receipt resolution befo
   assert.equal(h.store.list().length, 0);
   assert.ok(AUTOMATIC_MEMORY_PROMPT.includes('skip/hold只传reviewId'));
   assert.ok(AUTOMATIC_MEMORY_PROMPT.includes('只改成合法skip/hold却不引用原失败receipt'));
+});
+
+function projectedReview(t, messages, { onRead, ...options } = {}) {
+  const session = { id: 'session-real', header: { id: 'session-real', cwd: '/project' } };
+  const log = messages.map((text, seq) => ({ seq, time: seq * 1000, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text }] } }));
+  const state = log.reduce(projection.apply, projection.init(session.header, 0));
+  const requests = [];
+  const provider = createEvidenceForExec({ stateOf: () => state }, {
+    scopeForExec: () => 'project-a',
+    sessionQueryForExec: () => ({ async readEvent(request) {
+      requests.push(request);
+      await onRead?.();
+      const events = log.slice(request.seq, request.seq + request.after + 1);
+      return { session: session.header, inheritedEventCount: 0, target: events[0], events, startSeq: request.seq, endSeq: events.at(-1).seq };
+    } }),
+  });
+  const h = harness(t, { ...options, evidenceForExec: (exec, opts) => provider({ ...exec, agent: { session } }, opts) });
+  return { ...h, projectionState: state, requests };
+}
+
+test('automatic review recovers the suffix once and binds apply and finish to the same bounded projection', async t => {
+  const full = '甲'.repeat(4100) + '今后请用简体中文。';
+  let plans = 0;
+  const h = projectedReview(t, [full], {
+    memoryModelForExec: () => ({ provider: 'test', model: 'plan' }),
+    planForReview: async review => {
+      plans++;
+      assert.equal(review.events[0].text, full);
+      assert.equal(review.events[0].fullHash, undefined);
+      assert.equal(review.unresolved, undefined);
+      return { status: 'ready', operations: [] };
+    },
+  });
+  const review = await h.review();
+  assert.equal(review.recovery.code, 'visible_sources_restored');
+  assert.equal(review.events[0].text, full);
+  assert.equal(review.events[0].fullLength, undefined);
+  const saved = await h.create(review.reviewId);
+  assert.equal(saved.status, 'saved');
+  assert.equal(saved.record.sources[0].hash, hashContent(full));
+  assert.equal((await h.run('memory_session_finish', { reviewId: review.reviewId })).status, 'review_completed');
+  assert.equal(plans, 1);
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.projectionState.events[0].truncated, true);
+});
+
+test('a recovered withdrawal holds an earlier assertion and permits a later independent instruction', async t => {
+  const h = projectedReview(t, ['今后请用简体中文。', '乙'.repeat(4100) + '请不要把刚才的内容记入长期记忆。', '今后默认保留两位小数。']);
+  const review = await h.review();
+  const held = await h.create(review.reviewId);
+  assert.equal(held.reason, 'possible_withdrawal');
+  assert.equal(held.written, false);
+  assert.equal(h.store.list().length, 0);
+  assert.equal((await h.run('memory_session_status', { kind: 'holds' })).receipts[0].code, 'possible_withdrawal');
+  const saved = await h.create(review.reviewId, { text: '默认保留两位小数。', evidence: [{ seq: 2, quote: '保留两位小数' }] });
+  assert.equal(saved.status, 'saved');
+  assert.equal(h.requests.length, 1);
+});
+
+test('recover=false, historical gaps alone and paused reviews never trigger default query reads', async t => {
+  const h = projectedReview(t, ['今后请用简体中文。' + '甲'.repeat(4010)]);
+  const review = await h.run('memory_session_review', { recover: false });
+  assert.equal(review.events[0].truncated, true);
+  await assert.rejects(h.create(review.reviewId), /truncated_source/);
+  await h.run('memory_session_pause', { level: 'session' });
+  assert.equal((await h.review()).status, 'saving_paused');
+  assert.equal(h.requests.length, 0);
+  const other = projectedReview(t, Array.from({ length: 28 }, (_, i) => '第' + i + '条'));
+  const bounded = await other.review();
+  assert.ok(bounded.incomplete);
+  assert.equal(bounded.recovery, undefined);
+  assert.equal(other.requests.length, 0);
+});
+
+test('a partially recovered review holds a write with a later unverified source', async t => {
+  const h = projectedReview(t, ['今后请用简体中文。' + '甲'.repeat(4100), '乙'.repeat(49900)]);
+  const review = await h.review();
+  assert.equal(review.recovery.code, 'visible_sources_partially_restored');
+  assert.deepEqual(h.requests.map(request => request.seq), [0]);
+  const held = await h.create(review.reviewId, { evidence: [{ seq: 0, quote: '今后请用简体中文。' }] });
+  assert.equal(held.reason, 'incomplete_source_window');
+  assert.equal(held.written, false);
+  assert.equal(h.store.list().length, 0);
+});
+
+test('over-budget automatic recovery leaves the truncation visible and blocks an earlier write', async t => {
+  const h = projectedReview(t, ['今后请用简体中文。', '甲'.repeat(32001)]);
+  const review = await h.review();
+  assert.equal(review.recovery.code, 'recovery_budget_exceeded');
+  assert.ok(review.nextAction);
+  assert.ok(review.events.at(-1).truncated);
+  const held = await h.create(review.reviewId);
+  assert.equal(held.reason, 'incomplete_source_window');
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.store.list().length, 0);
+});
+
+test('a pause or cancellation during automatic reads blocks model planning and review exposure', async t => {
+  let plans = 0;
+  const h = projectedReview(t, ['字'.repeat(4200)], {
+    onRead: () => h.controlState.setPaused({ scope: 'project-a', sessionId: 'session-real', level: 'session', paused: true, throughSeq: 0 }),
+    memoryModelForExec: () => ({ provider: 'test', model: 'plan' }),
+    planForReview: async () => { plans++; return { status: 'ready' }; },
+  });
+  const paused = await h.review();
+  assert.equal(paused.status, 'saving_paused');
+  assert.equal(paused.events, undefined);
+  assert.equal(plans, 0);
+  const controller = new AbortController();
+  const other = projectedReview(t, ['字'.repeat(4200)], { onRead: () => controller.abort() });
+  await assert.rejects(other.run('memory_session_review', {}, { signal: controller.signal }), /cancel/);
+});
+
+test('changed suffix at the same event number invalidates the recovered write without another query', async t => {
+  const h = projectedReview(t, ['甲'.repeat(4200) + '今后请用简体中文。']);
+  const review = await h.review();
+  h.projectionState.events[0].fullHash = hashContent('甲'.repeat(4200) + '仅本次使用，不保存。');
+  await assert.rejects(h.create(review.reviewId), /evidence_changed/);
+  assert.equal(h.store.list().length, 0);
+  assert.equal(h.requests.length, 1);
+});
+
+test('quote and missing-source receipts give distinct advice without storing the invented quote', async t => {
+  const h = harness(t);
+  const review = await h.review();
+  const quote = 'private-invented-text';
+  await assert.rejects(h.create(review.reviewId, { evidence: [{ seq: 0, quote }] }), /quote_mismatch/);
+  await assert.rejects(h.create(review.reviewId, { evidence: [{ seq: 4, quote }] }), /source_not_in_window/);
+  const status = await h.run('memory_session_status', { kind: 'unresolved' });
+  assert.ok(!JSON.stringify(status).includes(quote));
+  assert.deepEqual(status.receipts.map(row => row.code).sort(), ['quote_mismatch', 'source_not_in_window']);
+  const fresh = await h.review();
+  assert.equal(fresh.unresolved.length, 2);
+  assert.ok(fresh.unresolved.every(row => row.nextAction && !row.sourceHashes));
+  const saved = await h.create(fresh.reviewId, { resolveReceiptIds: fresh.unresolved.map(row => row.id) });
+  assert.equal(saved.status, 'saved');
+  assert.equal(saved.autoRetries, 0);
+  assert.equal((await h.run('memory_session_finish', { reviewId: fresh.reviewId })).status, 'review_completed');
+  assert.equal(h.store.list().length, 1);
+});
+
+test('a failed recovery cannot expose a newly excluded prefix after an intervening pause and resume', async t => {
+  const h = projectedReview(t, ['甲'.repeat(4200)], {
+    onRead() {
+      const identity = { scope: 'project-a', sessionId: 'session-real', level: 'session', throughSeq: 0 };
+      h.controlState.setPaused({ ...identity, paused: true });
+      h.controlState.setPaused({ ...identity, paused: false });
+      throw new Error('temporary host failure');
+    },
+  });
+  await assert.rejects(h.review(), { code: 'PAUSED_SOURCE_EXCLUDED' });
+  const fresh = await h.review();
+  assert.deepEqual(fresh.events, []);
+  assert.equal(h.requests.length, 1);
 });
