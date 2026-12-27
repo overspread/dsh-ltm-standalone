@@ -25,7 +25,12 @@ function fixture(t) {
   let locker, locked = false, writes = 0;
   const timers = new Set();
   const unlock = () => { if (locked) { locker.exec('ROLLBACK'); locked = false; } };
-  const lock = () => { locker ??= new DatabaseSync(store.path); locker.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE'); locked = true; };
+  const lock = (path = store.path) => {
+    assert.equal(locker, undefined, 'Each fixture owns a single lock connection');
+    locker = new DatabaseSync(path);
+    locker.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE');
+    locked = true;
+  };
   const later = callback => { const timer = setTimeout(() => { timers.delete(timer); callback(); }, 0); timers.add(timer); };
   const originalWrite = store.writeMemory.bind(store);
   let onWrite;
@@ -177,13 +182,10 @@ test('exhausted completion-state retries report the saved fact with a pending re
 
 test('a real lock on the receipt database retries finalization without a second main write', async t => {
   const h = fixture(t), { reviewId } = await h.run('review');
-  let locker;
-  t.after(() => locker?.close());
   h.setOnWrite(() => {
-    // The first receipt has initialized the sidecar by this point.
-    locker = new DatabaseSync(h.store.path + '.automatic.sqlite');
-    locker.exec('BEGIN IMMEDIATE');
-    h.later(() => locker.exec('ROLLBACK'));
+    // The fixture must close this connection before removing the directory on Windows.
+    h.lock(h.store.path + '.automatic.sqlite');
+    h.later(h.unlock);
   });
   const saved = await h.create(reviewId);
   assert.equal(saved.status, 'saved');
